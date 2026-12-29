@@ -327,18 +327,31 @@ def call_gemini_arm(
     key: str,
     spend: SpendTracker,
     multimodal: bool = False,
+    pangram_map: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    import re as _re
+
     t_start = time.monotonic()
     qs = gemini_questions(include_photo_q=multimodal)
-    total_tokens = 0
-    total_usd = 0.0
+    out_path = RESULTS_DIR / f"{arm_name}.json"
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     preds: dict[str, Any] = {}
+    if out_path.exists():
+        try:
+            preds = json.loads(out_path.read_text()).get("predictions") or {}
+        except Exception:
+            preds = {}
+    pending = [r for r in items if r["id"] not in preds]
+    total_tokens = sum(int(p.get("input_tokens") or 0) for p in preds.values())
+    total_usd = total_tokens * GEMINI_IN_USD
     errors = 0
+    with_imgs = sum(1 for p in preds.values() if int(p.get("images_sent") or 0) > 0)
+    imgs_total = sum(int(p.get("images_sent") or 0) for p in preds.values())
 
     def fetch_img_b64(url: str) -> tuple[str, str] | None:
         try:
             with httpx.Client(timeout=15.0, follow_redirects=True) as c:
-                r = c.get(url, headers={"User-Agent": "Mozilla/5.0"})
+                r = c.get(url, headers={"User-Agent": "Mozilla/5.0", "Accept": "image/*"})
                 if r.status_code == 200 and len(r.content) <= 4_000_000:
                     ct = r.headers.get("content-type", "image/jpeg").split(";")[0].strip()
                     if ct.startswith("image/"):
@@ -347,8 +360,32 @@ def call_gemini_arm(
             pass
         return None
 
+    # Gentle rolling TPM pacer (Free Tier allows 50,000 input tokens/min; pace at 46,000/min).
+    win_lock = threading.Lock()
+    win_events: list[tuple[float, int]] = []
+    TPM_BUDGET = 46_000
+
+    def wait_for_budget(est_tokens: int) -> None:
+        while True:
+            with win_lock:
+                now = time.monotonic()
+                win_events[:] = [(ts, tk) for ts, tk in win_events if now - ts < 62.0]
+                used = sum(tk for _, tk in win_events)
+                if used + est_tokens <= TPM_BUDGET:
+                    win_events.append((now, est_tokens))
+                    return
+                wait_s = max(0.5, 62.0 - (now - win_events[0][0]) + 0.5)
+            time.sleep(min(wait_s, 10.0))
+
+    def record_actual_tokens(est_tokens: int, actual_tokens: int) -> None:
+        diff = actual_tokens - est_tokens
+        if diff > 0:
+            with win_lock:
+                win_events.append((time.monotonic(), diff))
+
     def one(r: dict[str, Any]) -> tuple[str, dict[str, Any] | None, int, int, str]:
-        state_txt = json.dumps(build_state(r, include_forensics=True), ensure_ascii=False)
+        pg = pangram_map.get(r["id"]) if pangram_map else None
+        state_txt = json.dumps(build_state(r, include_forensics=True, pangram=pg), ensure_ascii=False)
         inp: Any = state_txt
         imgs_sent = 0
         if multimodal:
@@ -360,19 +397,47 @@ def call_gemini_arm(
                     parts.append({"type": "image", "mime_type": mime, "data": b64, "resolution": "low"})
                     imgs_sent += 1
             inp = parts
+        est_tok = max(800, int(len(state_txt) / 4) + 1850 + imgs_sent * 260)
         t0 = time.monotonic()
-        with httpx.Client(timeout=90.0) as c:
-            resp = c.post(
-                GEMINI_URL,
-                headers={"x-goog-api-key": key},
-                json={"model": GEMINI_MODEL, "input": inp, "questions": qs},
-            )
+        last_err = ""
+        resp: httpx.Response | None = None
+        for attempt in range(10):
+            wait_for_budget(est_tok)
+            try:
+                with httpx.Client(timeout=90.0) as c:
+                    resp = c.post(
+                        GEMINI_URL,
+                        headers={"x-goog-api-key": key},
+                        json={"model": GEMINI_MODEL, "input": inp, "questions": qs},
+                    )
+                if resp.status_code == 200:
+                    break
+                last_err = f"HTTP {resp.status_code}: {resp.text[:160]}"
+                if resp.status_code not in (429, 500, 502, 503, 504) or attempt == 9:
+                    ms = int((time.monotonic() - t0) * 1000)
+                    return r["id"], None, ms, 0, last_err
+                ra = resp.headers.get("retry-after", "")
+                if ra.replace(".", "", 1).isdigit():
+                    sleep_s = min(70.0, float(ra) + 1.5)
+                else:
+                    m = _re.search(r"retry in (\d+(?:\.\d+)?)s", resp.text, _re.I)
+                    sleep_s = min(70.0, float(m.group(1)) + 2.0) if m else min(30.0, 2.0 * (attempt + 1))
+                time.sleep(sleep_s)
+                continue
+            except httpx.TransportError as exc:
+                last_err = f"{type(exc).__name__}: {str(exc)[:100]}"
+                if attempt == 9:
+                    ms = int((time.monotonic() - t0) * 1000)
+                    return r["id"], None, ms, 0, last_err
+                time.sleep(min(20.0, 1.5 * (2 ** min(attempt, 4))))
         ms = int((time.monotonic() - t0) * 1000)
-        if resp.status_code != 200:
-            return r["id"], None, ms, 0, f"HTTP {resp.status_code}: {resp.text[:120]}"
+        if resp is None or resp.status_code != 200:
+            return r["id"], None, ms, 0, last_err or "empty response"
         j = resp.json()
         ans = j["answers"]
-        toks = int((j.get("usage") or {}).get("input_tokens") or (j.get("usage") or {}).get("total_input_tokens") or 0)
+        usage = j.get("usage") or {}
+        toks = int(usage.get("input_tokens") or usage.get("total_input_tokens") or 0)
+        record_actual_tokens(est_tok, toks)
         parsed = {
             "verdict": ans["verdict"]["choice"],
             "confidence": ans["verdict"].get("confidence"),
@@ -387,27 +452,40 @@ def call_gemini_arm(
             parsed["photo_matches_visit"] = round(float(ans["photo_matches_visit"].get("noul", ans["photo_matches_visit"].get("probability", 0.0))), 3)
         return r["id"], parsed, ms, toks, ""
 
-    spend.ensure(len(items) * 2800 * GEMINI_IN_USD + 0.01)
-    with ThreadPoolExecutor(max_workers=6) as ex:
-        for rid, parsed, ms, toks, err in ex.map(one, items):
-            if parsed is not None:
-                preds[rid] = parsed
-                total_tokens += toks
-                total_usd += toks * GEMINI_IN_USD
-                spend.add(f"gemini:{arm_name}", True, ms, toks * GEMINI_IN_USD, f"tok={toks}")
-            else:
-                errors += 1
-                spend.add(f"gemini:{arm_name}", False, ms, 0.0, err)
+    def save_progress() -> dict[str, Any]:
+        wall_s = round(time.monotonic() - t_start, 2)
+        out = {
+            "arm": arm_name, "model": GEMINI_MODEL, "multimodal": multimodal,
+            "count": len(preds), "errors": errors, "wall_seconds": wall_s,
+            "items_with_images": with_imgs, "total_images_sent": imgs_total,
+            "input_tokens": total_tokens, "cost_usd": round(total_usd, 6), "predictions": preds,
+        }
+        out_path.write_text(json.dumps(out, indent=2))
+        return out
 
-    wall_s = round(time.monotonic() - t_start, 2)
-    out = {
-        "arm": arm_name, "model": GEMINI_MODEL, "multimodal": multimodal,
-        "count": len(preds), "errors": errors, "wall_seconds": wall_s,
-        "input_tokens": total_tokens, "cost_usd": round(total_usd, 6), "predictions": preds,
-    }
-    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-    (RESULTS_DIR / f"{arm_name}.json").write_text(json.dumps(out, indent=2))
-    print(f"[{arm_name}] n={len(preds)} err={errors} toks={total_tokens} cost=${total_usd:.5f} wall={wall_s}s")
+    spend.ensure(len(pending) * 2800 * GEMINI_IN_USD + 0.01)
+    if pending:
+        print(f"[{arm_name}] scoring {len(pending)} items (resumed {len(preds)} already saved), TPM paced at {TPM_BUDGET}/min...", flush=True)
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            for idx, (rid, parsed, ms, toks, err) in enumerate(ex.map(one, pending), 1):
+                if parsed is not None:
+                    preds[rid] = parsed
+                    total_tokens += toks
+                    total_usd += toks * GEMINI_IN_USD
+                    if parsed["images_sent"] > 0:
+                        with_imgs += 1
+                        imgs_total += parsed["images_sent"]
+                    spend.add(f"gemini:{arm_name}", True, ms, toks * GEMINI_IN_USD, f"tok={toks} imgs={parsed['images_sent']}")
+                else:
+                    errors += 1
+                    print(f"    [{arm_name}] ERR {rid[:24]}: {err}", flush=True)
+                    spend.add(f"gemini:{arm_name}", False, ms, 0.0, err)
+                if idx % 10 == 0 or idx == len(pending):
+                    save_progress()
+                    print(f"    [{arm_name}] progress {len(preds)}/{len(items)} err={errors} toks={total_tokens} est=${total_usd:.4f}", flush=True)
+
+    out = save_progress()
+    print(f"[{arm_name}] n={len(preds)} err={errors} with_imgs={with_imgs} imgs={imgs_total} toks={total_tokens} cost=${total_usd:.5f} wall={out['wall_seconds']}s", flush=True)
     return out
 
 
@@ -553,7 +631,9 @@ def call_byok_smoke(items: list[dict[str, Any]], env: dict[str, str], spend: Spe
 
 
 def call_pangram_bulk(items: list[dict[str, Any]], key: str, spend: SpendTracker) -> dict[str, Any]:
-    """Run ONE Pangram 4.2 bulk job strictly capped at <= 15 billable 100-word units (<= $0.60)."""
+    """Run ONE Pangram 4.2 bulk job via pangram-sdk strictly capped at <= 15 billable 100-word units (<= $0.60)."""
+    from pangram import Pangram
+
     long_items = [r for r in items if len((r.get("text") or "").split()) >= 50]
     # Balance across gold classes: prioritize ai_generated, suspicious, staff_solicited, formal/long genuine_detailed, low-star/4-star genuine
     buckets: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
@@ -582,50 +662,50 @@ def call_pangram_bulk(items: list[dict[str, Any]], key: str, spend: SpendTracker
 
     est_cost = units * PANGRAM_BULK_UNIT_USD
     spend.ensure(est_cost)
-    print(f"[pangram_bulk] submitting {len(selected)} reviews, {units} billable units (est ${est_cost:.2f}), labels={dict(collections.Counter(r['gold_label'] for r in selected))}")
 
-    payload = {
-        "items": [{"id": r["id"], "text": r["text"]} for r in selected],
-        "model": PANGRAM_MODEL,
-    }
+    client = Pangram(api_key=key)
+    available = client.list_models()
+    selected_model = (
+        PANGRAM_MODEL if PANGRAM_MODEL in available
+        else "pangram-4" if "pangram-4" in available
+        else available[0] if available else "default"
+    )
+    print(f"[pangram_bulk] model={selected_model} (available={available}) submitting {len(selected)} reviews, {units} billable units (est ${est_cost:.2f}), labels={dict(collections.Counter(r['gold_label'] for r in selected))}")
+
     t0 = time.monotonic()
-    with httpx.Client(timeout=60.0) as c:
-        resp = c.post(f"{PANGRAM_BASE}/bulk", headers={"x-api-key": key}, json=payload)
-        if resp.status_code not in (200, 201, 202):
-            err = f"HTTP {resp.status_code}: {resp.text[:200]}"
-            spend.add("pangram:bulk", False, int((time.monotonic() - t0) * 1000), 0.0, err)
-            raise RuntimeError(f"Pangram bulk create failed: {err}")
-        created = resp.json()
-        bulk_id = created.get("bulk_id") or created.get("id")
-        print(f"    bulk_id={bulk_id} keys={list(created.keys())}")
-        final: dict[str, Any] = created
-        for _ in range(90):
-            time.sleep(3)
-            pr = c.get(f"{PANGRAM_BASE}/bulk/{bulk_id}", headers={"x-api-key": key})
-            if pr.status_code != 200:
-                continue
-            final = pr.json()
-            st = str(final.get("status") or final.get("stage") or "").lower()
-            if st in ("succeeded", "failed", "partial", "completed", "stage_success", "stage_failed"):
-                break
+    try:
+        bulk = client.submit_bulk(
+            items=[{"id": r["id"], "text": r["text"]} for r in selected],
+            model=selected_model,
+        )
+    except Exception as exc:
+        err = f"{type(exc).__name__}: {str(exc)[:200]}"
+        spend.add("pangram:bulk", False, int((time.monotonic() - t0) * 1000), 0.0, err)
+        raise RuntimeError(f"Pangram bulk create failed: {err}") from exc
+
+    bulk_id = bulk["bulk_id"]
+    print(f"    bulk_id={bulk_id} status={bulk.get('status')} accepted={len(bulk.get('accepted_items') or [])} failed={len(bulk.get('failed_items') or [])}")
+    status = client.wait_for_bulk(bulk_id, poll_interval=2)
+    results = client.get_bulk_results(bulk_id)
     ms = int((time.monotonic() - t0) * 1000)
-    spend.add("pangram:bulk", True, ms, est_cost, f"n={len(selected)} units={units} status={final.get('status')}")
+    spend.add("pangram:bulk", True, ms, est_cost, f"n={len(selected)} units={units} status={status.get('status')}")
     out = {
-        "arm": "pangram_bulk", "model": PANGRAM_MODEL, "bulk_id": bulk_id,
+        "arm": "pangram_bulk", "model": selected_model, "bulk_id": bulk_id,
         "selected_count": len(selected), "units": units, "cost_usd": round(est_cost, 4),
         "wall_seconds": round(ms / 1000, 2),
         "selected_meta": [{"id": r["id"], "gold_label": r["gold_label"], "stars": r["stars"], "words": len(r["text"].split()), "slug": r["slug"]} for r in selected],
-        "response": final,
+        "status": status,
+        "results": results,
     }
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     (RESULTS_DIR / "pangram_bulk.json").write_text(json.dumps(out, indent=2))
-    print(f"[pangram_bulk] done in {out['wall_seconds']}s status={final.get('status')} keys={list(final.keys())}")
+    print(f"[pangram_bulk] done in {out['wall_seconds']}s status={status.get('status')} items={len(results.get('items') or [])} failed={len(results.get('failed_items') or [])}")
     return out
 
 
 def extract_pangram_map(pg_out: dict[str, Any]) -> dict[str, Any]:
-    """Parse Pangram bulk response into {review_id: result_dict}."""
-    resp = pg_out.get("response") or {}
+    """Parse Pangram bulk results into {review_id: result_dict}."""
+    resp = pg_out.get("results") or pg_out.get("response") or {}
     rows = resp.get("results") or resp.get("items") or resp.get("outputs") or resp.get("data") or []
     out: dict[str, Any] = {}
     if isinstance(rows, list):
@@ -637,7 +717,11 @@ def extract_pangram_map(pg_out: dict[str, Any]) -> dict[str, Any]:
                 res = x.get("result") if isinstance(x.get("result"), dict) else x
                 out[rid] = {
                     k: res.get(k)
-                    for k in ("prediction_short", "prediction", "fraction_ai", "fraction_ai_assisted", "fraction_human", "ai_likelihood")
+                    for k in (
+                        "prediction_short", "prediction", "headline", "version",
+                        "fraction_ai", "fraction_ai_assisted", "fraction_human",
+                        "num_ai_segments", "num_ai_assisted_segments", "ai_likelihood",
+                    )
                     if res.get(k) is not None
                 }
     elif isinstance(rows, dict):
@@ -645,7 +729,11 @@ def extract_pangram_map(pg_out: dict[str, Any]) -> dict[str, Any]:
             if isinstance(res, dict):
                 out[rid] = {
                     k: res.get(k)
-                    for k in ("prediction_short", "prediction", "fraction_ai", "fraction_ai_assisted", "fraction_human", "ai_likelihood")
+                    for k in (
+                        "prediction_short", "prediction", "headline", "version",
+                        "fraction_ai", "fraction_ai_assisted", "fraction_human",
+                        "num_ai_segments", "num_ai_assisted_segments", "ai_likelihood",
+                    )
                     if res.get(k) is not None
                 }
     return out
@@ -758,13 +846,13 @@ def main() -> None:
         if env.get("GEMINI_API_KEY"):
             call_gemini_arm("gemini_text", items, env["GEMINI_API_KEY"], spend, multimodal=False)
         else:
-            print("[gemini_text] SKIPPED: GEMINI_API_KEY not set in .env (locker #1 was invalid)")
+            print("[gemini_text] SKIPPED: GEMINI_API_KEY not set in .env")
     if "gemini_mm" in arms:
         if env.get("GEMINI_API_KEY"):
             photo_items = [r for r in items if r.get("photos")]
             call_gemini_arm("gemini_mm", photo_items, env["GEMINI_API_KEY"], spend, multimodal=True)
         else:
-            print("[gemini_mm] SKIPPED: GEMINI_API_KEY not set in .env (locker #1 was invalid)")
+            print("[gemini_mm] SKIPPED: GEMINI_API_KEY not set in .env")
     if "grok_judge" in arms:
         call_grok_judge(items, env["XAI_API_KEY"], spend)
     if "byok_smoke" in arms:
@@ -776,7 +864,7 @@ def main() -> None:
             sub = [r for r in items if r["id"] in pg_map]
             call_jev_arm("jev_plus_pangram", sub, env["TYPESAFE_API_KEY"], spend, include_forensics=True, pangram_map=pg_map)
             if env.get("GEMINI_API_KEY"):
-                call_gemini_arm("gemini_plus_pangram", sub, env["GEMINI_API_KEY"], spend, multimodal=False)
+                call_gemini_arm("gemini_plus_pangram", sub, env["GEMINI_API_KEY"], spend, multimodal=False, pangram_map=pg_map)
     if "nissan_full" in arms:
         run_nissan_full_verdict(env, spend)
 

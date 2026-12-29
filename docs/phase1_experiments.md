@@ -1,19 +1,20 @@
 # Phase 1 Authenticity Experiments & Benchmarks
 
-Date: 2026-12-29 · Repo: `hamsa-reviews` · Total Phase 1 spend: **$0.5973** (ceiling: $1.80)
+Date: 2026-12-29 · Repo: `hamsa-reviews` · Total Phase 1 spend: **~$0.5973 actual charged** (**~$0.6647 paid-equivalent**, ceiling: $1.80)
 
-> **Status note:** Gemini Decision 2 (`gemini-decision-2`, text + multimodal photo arms) and Pangram 4.2 bulk (`pangram-4.2`) did not score reviews in this pass because locker key `#1` (`GEMINI_API_KEY`) returned HTTP 400 invalid key and the Pangram account balance is `$0.00000` (`HTTP 402 Insufficient credits`). The runner is ready to execute Gemini arms immediately once a valid key is placed in `.env`.
+> **Status note:** `gemini_text` (157/157, 0 errors) and `gemini_mm` (31/31, 0 errors; 22 live images / 36 photos sent) completed cleanly using the newly filed `GEMINI_API_KEY` (`AQ.A…`, **Free Tier**, 50,000 input tokens/min, paced at 46,000 TPM). Actual Google billing was `$0.00`; paid-equivalent cost (`$0.10/1M` input tokens) is shown below for Phase 2 pricing. `pangram-sdk` (`1.2.0`) was verified and wired into `experiments/benchmark_models.py`, while `pangram_bulk` could not run because `GET /balance` on the API key remained `available_balance_usd: "0.00000"` (`POST /bulk` returned HTTP 402 `Insufficient credits`; dashboard credits are separate from API USD credits).
 
 ---
 
 ## 1. Executive Summary & Phase 2 Decisions
 
 1. **Pin `jev-1.16.0` explicitly — never use `jev-latest`.** Probing `POST https://api.typesafe.ai/v1/systemone` on 2026-12-29 confirmed `jev-1.16.0` runs model `jev-1.16.0`, whereas `jev-latest` still resolves to `jev-1.14.0`.
-2. **`jev-1.16.0` + objective forensic facts beat `grok-4.7` on every metric while costing 16× less and running 45× faster.**
-   - On the 157-review hand-labeled gold set across 10 diverse businesses: **80.3%** 7-class accuracy (vs. Grok 76.9%), **0.799** macro-F1 (vs. 0.717), **91.1%** binary genuine-vs-noise accuracy (vs. 88.5%), and **16.9%** noise leak rate (vs. 25.9%).
-   - Cost/latency per 500 reviews: **$0.055 / ~20s** (`jev-1.16.0` + forensics) vs. **$0.905 / ~15 min** (`grok-4.7` batched).
-   - Adding plain cross-review forensic facts + targeted contributor histories cost only **+$0.00135 (+8%)** on 157 reviews and dropped noise leak rate by **-10.2 percentage points** (27.1% → 16.9%), lifting `ai_generated` recall from 0.43 → 0.71 and `staff_solicited` recall from 0.44 → 0.81.
-3. **Architecture locked (pending Gemini Decision 2 check):** Keep **System-1 decision model (every review) → frontier LLM verdict (genuine-only reviews + aggregate counts + filtered Reddit context)**.
+2. **Both System-1 models beat `grok-4.7` on accuracy, speed, and cost — with a clear Jev vs. Gemini trade-off:**
+   - **`gemini-decision-2` (text + forensics):** Highest binary genuine-vs-noise accuracy (**93.6%**) and lowest noise leak (**6.8%**, **0/16** leaked on Nissan of Gilroy), **17/17** genuine photo 5★ reviews kept, `$0.127`/500 paid-equivalent (317 ms median single-req latency; Free Tier works at 50k TPM ≈ 8.5 min/157 reviews).
+   - **`jev-1.16.0` (text + forensics):** Highest 7-class macro-F1 (**0.799** vs. Gemini 0.719, Grok 0.717), **91.1%** binary accuracy, **16.9%** noise leak, **2.3× cheaper** (**$0.055/500**) and fastest (~20s/500, no Free-Tier TPM throttle), **17/17** genuine photo 5★ reviews kept.
+   - **Why `gemini_mm` (raw image pixels) stays opt-in:** Passing `photos_attached` metadata in text mode already kept **100% (17/17)** of genuine photo 5★ reviews; sending pixels (`resolution: "low"`, 256 tokens/image) dipped binary accuracy on the 22 live-image reviews (**86.4%** vs. **95.5%** text-only) because authentic-looking photos pulled 1 `staff_solicited` review into genuine and lowered one brief dental review (`pmv=0.268`).
+   - **Cost vs. `grok-4.7`:** Grok judged at 88.5% binary accuracy / 25.9% noise leak for **$0.905/500** and ~15 min.
+3. **Architecture locked:** Keep **System-1 decision model (every review, `gemini-decision-2` text or `jev-1.16.0`) → frontier LLM verdict (genuine-only reviews + aggregate counts + filtered Reddit context)**. Leave multimodal photo pixels and Pangram 4.2 as opt-in toggles (or drop Pangram if visitors rarely want to pay $0.04/100w bulk).
 4. **Source adapter strategy:**
    - **Yelp:** `litescrape.yelp.business.reviews` primary (6/6 ok, 49/page paginated, photos, author profile/friends/Elite, owner replies) + `crawl4ai.yelp.business.reviews` fallback & direct `/biz/` URL resolver (9/9 ok, 3.1s, unredacted authors, capped at 20 rows, no photos/pagination/replies).
    - **Trustpilot:** Switch default from DataForSEO async (35–150s) to **`crawl4ai.trustpilot.business.reviews`** (4/4 ok, **1.6s median**, returns `verified`, `author_country`, `author_review_count`, `experience_date`, `likes`, and TrustScore/total in `meta.warnings`).
@@ -81,30 +82,52 @@ Notable forensic contrasts:
 Every one of the 157 sampled reviews (`google`: 95, `yelp`: 43, `tripadvisor`: 10, `trustpilot`: 9; 31 with photos, 36 with contributor history, 80 with ≥50 words) was read word-for-word and labeled into the 7-class `PRODUCT.md` taxonomy:
 `genuine_detailed`: 64 · `genuine_brief`: 34 · `generic`: 24 · `staff_solicited`: 16 · `empty`: 10 · `ai_generated`: 7 · `suspicious`: 2 (98 genuine vs. 59 non-genuine).
 
-| Arm | Model | N | 7-Class Acc | Macro-F1 | Binary Acc | Genuine Drop | Noise Leak | Formal Long Dropped | 4★ Genuine Dropped | Cost | Est. $/500 | Wall (157) |
+| Arm | Model | N | 7-Class Acc | Macro-F1 | Binary Acc | Genuine Drop | Noise Leak | Formal Long Dropped | 4★ Genuine Dropped | Cost | Est. $/500 | Wall |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | `jev_raw` | `jev-1.16.0` (no forensics) | 157 | 76.4% | 0.722 | 87.9% | **3.1%** | 27.1% | 0/53 | 0/12 | $0.0160 | $0.0510 | 6.1s |
-| **`jev_forensic`** | **`jev-1.16.0` (+forensics)** | **157** | **80.3%** | **0.799** | **91.1%** | 4.1% | **16.9%** | 1/53 | **0/12** | **$0.0174** | **$0.0553** | **6.5s** |
+| `jev_forensic` | `jev-1.16.0` (+forensics) | 157 | **80.3%** | **0.799** | 91.1% | 4.1% | 16.9% | 1/53 | **0/12** | **$0.0174** | **$0.0553** | **6.5s** |
+| **`gemini_text`** | **`gemini-decision-2` (+forensics)** | **157** | **80.3%** | 0.719 | **93.6%** | 6.1% | **6.8%** | 2/53 | **0/12** | $0.0398† | $0.1267† | 508.2s‡ |
+| `gemini_mm` | `gemini-decision-2` (+photos, low-res) | 31 | 74.2% | 0.452 | 90.3% | 4.2% | 28.6% | 0/16 | 0/2 | $0.0092† | $0.1477† | 128.8s‡ |
 | `grok_judge` | `grok-4.7` (+forensics) | 156* | 76.9% | 0.717 | 88.5% | **3.1%** | 25.9% | 1/53 | 0/12 | $0.2842 | $0.9052 | 290.9s |
 
 *\*`grok_judge` omitted 1 verdict (`"Very welcoming, and always pleased withy cut every time I leave!"`, gold `generic`).*
+*†Paid-equivalent cost at `$0.10/1M` input tokens; this benchmark key ran on Google Free Tier (`$0.00` billed).*
+*‡Wall time reflects Free Tier 50,000 input TPM pacing (`46,000 TPM` rolling pacer). Single-request `gemini_text` latency was **317 ms median** (p95 59.9s during retry/load tail, vs. `jev_forensic` 258 ms median / 649 ms p95).*
 
-### Per-Class F1 Breakdown (`jev_raw` → `jev_forensic` → `grok_judge`)
+### Per-Class F1 Breakdown (`jev_raw` → `jev_forensic` → `gemini_text` → `grok_judge`)
 
-| Class (support) | `jev_raw` P / R / F1 | `jev_forensic` P / R / F1 | `grok_judge` P / R / F1 |
-|---|---|---|---|
-| `genuine_detailed` (64) | 0.78 / 0.94 / 0.85 | 0.81 / 0.91 / 0.85 | 0.79 / 0.95 / 0.86 |
-| `genuine_brief` (34) | 0.62 / 0.62 / 0.62 | 0.66 / 0.62 / 0.64 | 0.64 / 0.62 / 0.63 |
-| `ai_generated` (7) | 1.00 / 0.43 / 0.60 | **1.00 / 0.71 / 0.83** | 1.00 / 0.57 / 0.73 |
-| `staff_solicited` (16) | 0.70 / 0.44 / 0.54 | **0.72 / 0.81 / 0.77** | 0.67 / 0.62 / 0.65 |
-| `generic` (24 / 23*) | 0.82 / 0.75 / 0.78 | **0.95 / 0.75 / 0.84** | 0.93 / 0.56 / 0.70 |
-| `empty` (10) | 1.00 / 1.00 / 1.00 | **1.00 / 1.00 / 1.00** | 0.91 / 1.00 / 0.95 |
-| `suspicious` (2) | 1.00 / 0.50 / 0.67 | 1.00 / 0.50 / 0.67 | 0.50 / 0.50 / 0.50 |
+| Class (support) | `jev_raw` P / R / F1 | `jev_forensic` P / R / F1 | `gemini_text` P / R / F1 | `grok_judge` P / R / F1 |
+|---|---|---|---|---|
+| `genuine_detailed` (64) | 0.78 / 0.94 / 0.85 | 0.81 / 0.91 / 0.85 | **0.90 / 0.86 / 0.88** | 0.79 / 0.95 / 0.86 |
+| `genuine_brief` (34) | 0.62 / 0.62 / 0.62 | 0.66 / 0.62 / 0.64 | **0.74 / 0.77 / 0.75** | 0.64 / 0.62 / 0.63 |
+| `ai_generated` (7) | 1.00 / 0.43 / 0.60 | **1.00 / 0.71 / 0.83** | 1.00 / 0.14 / 0.25 | 1.00 / 0.57 / 0.73 |
+| `staff_solicited` (16) | 0.70 / 0.44 / 0.54 | **0.72 / 0.81 / 0.77** | 0.52 / 0.94 / 0.67 | 0.67 / 0.62 / 0.65 |
+| `generic` (24 / 23*) | 0.82 / 0.75 / 0.78 | **0.95 / 0.75 / 0.84** | 0.90 / 0.75 / 0.82 | 0.93 / 0.56 / 0.70 |
+| `empty` (10) | 1.00 / 1.00 / 1.00 | **1.00 / 1.00 / 1.00** | **1.00 / 1.00 / 1.00** | 0.91 / 1.00 / 0.95 |
+| `suspicious` (2) | 1.00 / 0.50 / 0.67 | 1.00 / 0.50 / 0.67 | 1.00 / 0.50 / 0.67 | 0.50 / 0.50 / 0.50 |
 
 Notable edge-case wins:
 - Both 0-word photo-backed reviews (Safelite 1★ with 9 photos; Hotel Valencia 5★ with 12 photos) stayed out of `empty`.
 - 15 of `jev_forensic`'s 31 total errors were harmless `genuine_brief ↔ genuine_detailed` boundary differences inside the genuine pool.
+- `gemini_text` routed most `ai_generated` reviews into `staff_solicited` (3) or `generic` (2) — lowering its `ai_generated` exact F1 (0.25), yet still dropping **100% (7/7)** of Nissan AI/suspicious reviews out of the genuine pool and cutting overall noise leak from **16.9% → 6.8%**.
 - On the 1 formal long genuine review dropped by `jev_forensic` (Nissan Aug 7, 2024 Tesla Model Y review), the review fell in a 7.0× burst week and named the rep — an understandable solicitation lean.
+
+### Multimodal Photo Inspection (`gemini_text` vs. `gemini_mm` vs. `jev_forensic`, 31 Photo Reviews)
+
+Passing `"resolution": "low"` to `/v1beta/decisions` used **256 image tokens/photo** vs. **1,089** at default resolution (4.25× cheaper). Out of 31 photo-bearing gold items, **22** had live downloadable photos (**36 total images sent**); 8 older Nov-17 cached Google URLs returned HTTP 403 and 1 Tripadvisor URL returned HTTP 400.
+
+| Subset | Arm | N | 7-Class Acc | Binary Acc | Genuine Drop | Noise Leak | 5★ Kept (Genuine) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| All photo items | `jev_forensic` | 31 | 77.4% | 93.5% | **0.0%** | 28.6% | 19/24 (**17/17**) |
+| All photo items | **`gemini_text`** | **31** | **80.6%** | **96.8%** | **0.0%** | **14.3%** | 18/24 (**17/17**) |
+| All photo items | `gemini_mm` | 31 | 74.2% | 90.3% | 4.2% | 28.6% | 18/24 (16/17) |
+| Live images sent | `jev_forensic` | 22 | 72.7% | **95.5%** | **0.0%** | **33.3%** | 16/18 (**15/15**) |
+| Live images sent | **`gemini_text`** | **22** | **77.3%** | **95.5%** | **0.0%** | **33.3%** | 16/18 (**15/15**) |
+| Live images sent | `gemini_mm` | 22 | 68.2% | 86.4% | 5.3% | 66.7% | 16/18 (14/15) |
+
+- **`photo_matches_visit` mean (22 live images):** `genuine_detailed` (n=14) **0.954** (0.699–0.987) · `genuine_brief` (n=5) **0.832** (0.268–0.982) · `staff_solicited` (n=3) **0.871** (0.663–0.977).
+- **Exact 3 changes (`gemini_text` → `gemini_mm`):** `dental-clinic` 5★ (`genuine_brief`) flipped `genuine_detailed → staff_solicited` (`pmv=0.268`), `hotel-tripadvisor` 5★ (`staff_solicited`) leaked `staff_solicited → genuine_detailed` (`pmv=0.972`), and `original-joes-san-jose` 5★ (`genuine_brief`) moved `genuine_brief → genuine_detailed` (`pmv=0.955`).
+- **Key takeaways:** (1) Text + `photos_attached` count metadata already keeps **100% (17/17)** of genuine photo-backed 5★ reviews without paying extra image tokens or getting fooled by attractive staff-solicited photos. (2) **Google `lh3.googleusercontent.com/grass-cs/` photo URLs expire** (12/12 freshly fetched = HTTP 200; 8/8 from Nov-17 cached audits = HTTP 403), whereas Yelp CDN URLs persisted (10/10 HTTP 200) — Phase 2 must proxy or cache thumbnails on fetch if displaying photos in cached audits.
 
 ### Legacy v1 vs. v2 on 22 Nissan of Gilroy Gold Reviews
 
@@ -112,7 +135,8 @@ Notable edge-case wins:
 |---|---:|---:|---:|---:|---:|---:|
 | v1 `jev-1.14.0` (5-class) | 22 | 90.9% | 0.0% | 12.5% | 2/7 | 6/7 |
 | v2 `jev-1.16.0` (raw) | 22 | 86.4% | 0.0% | 18.8% | 3/7 | 6/7 |
-| **v2 `jev-1.16.0` (+forensics)** | 22 | **90.9%** | 16.7% | **6.2%** | **5/7** | **7/7 (100%)** |
+| v2 `jev-1.16.0` (+forensics) | 22 | 90.9% | 16.7% | 6.2% | **5/7** | **7/7 (100%)** |
+| **v2 `gemini-decision-2` (text + forensics)** | **22** | **95.5%** | 16.7% | **0.0% (0/16)** | 1/7 | **7/7 (100%)** |
 
 Specific fixes confirmed on Nissan: `"From the initial consultation... Nissan of Gilroy, Ca... workspace clean"` moved from `genuine_detailed` → **`ai_generated`**; `"Competent, efficient, effective..."` and `"cozy ambience... elegant building"` moved from `generic` → **`ai_generated`**; the Tesla Model 3 review naming 3 reps in a 3.5× burst moved from `suspicious` → **`staff_solicited`**.
 
@@ -124,9 +148,9 @@ Specific fixes confirmed on Nissan: `"From the initial consultation... Nissan of
 | Anthropic | `claude-sonnet-4-6` | Yes | 4,073 ms | $0.00845 | Wrapped JSON in ```` ```json ```` markdown fence — strip fences or use tool-use in Phase 2 |
 
 ### Pangram 4.2 Bulk (`pangram_bulk`)
-- Submitted 13 reviews (15 billable 100-word units, est. $0.60 at bulk rate) to `POST https://text.external-api.pangram.com/bulk` with `model: "pangram-4.2"`.
-- Returned `HTTP 402 {"detail":"Insufficient credits"}`.
-- Verified via `GET https://text.external-api.pangram.com/balance`: `available_balance_usd: "0.00000"` (`total_requests: 0` in Dec 2026).
+- Integrated `pangram-sdk` (`1.2.0`) using `list_models()`, `submit_bulk()`, `wait_for_bulk()`, and `get_bulk_results()`; live `list_models()` returned `["default", "pangram-4", "pangram-4.1", "pangram-4.2"]`.
+- Both the 15-unit batch and a 1-item diagnostic probe returned `HTTP 402 {"detail":"Insufficient credits"}`.
+- Verified via `client.get_balance()`: `purchased_balance_usd: "0.00000"`, `subscription_included_balance_usd: "0.00000"`, `available_balance_usd: "0.00000"` (`total_requests: 0` in Dec 2026). Dashboard credits cannot be spent through the API.
 
 ---
 
@@ -150,17 +174,19 @@ Key qualitative gains in v2 verdict:
 
 ---
 
-## 6. Actual Phase 1 Spend & Pending Gemini Runner
+## 6. Actual Phase 1 Spend
 
 | Category | Calls | Errors | Spend (USD) |
 |---|---:|---:|---:|
 | `grok:judge` (incl. 2 killed serial batches) | 16 | 0 | $0.33078 |
 | `nissan_full:grok_verdict` | 1 | 0 | $0.09776 |
 | `jev:nissan_full_jev` (579 reviews) | 579 | 0 | $0.06278 |
+| `gemini:gemini_text` (incl. cancelled run†) | 284 | 55 | $0.05816† |
 | `litescrape.google.maps.contributor_reviews` | 200 | 0 | $0.03000 |
 | `jev:jev_forensic` (157 reviews) | 157 | 0 | $0.01737 |
 | `jev:jev_raw` (157 reviews) | 157 | 0 | $0.01603 |
 | `crawl4ai.reddit.search.posts` (unquoted) | 11 | 0 | $0.00990 |
+| `gemini:gemini_mm` (31 items, 36 images†) | 31 | 0 | $0.00916† |
 | `byok_smoke:anthropic` (`claude-sonnet-4-6`) | 1 | 0 | $0.00845 |
 | `crawl4ai.trustpilot.business.reviews` | 4 | 0 | $0.00540 |
 | `litescrape.google.maps.reviews` | 28 | 0 | $0.00420 |
@@ -171,17 +197,9 @@ Key qualitative gains in v2 verdict:
 | `litescrape.tripadvisor.business.reviews` | 6 | 1 | $0.00075 |
 | `litescrape.tripadvisor.search.general` | 1 | 0 | $0.00015 |
 | `pangram:bulk` | 1 | 1 | $0.00000 |
-| **Subtotal (`data/phase1/spend.json`)** | — | — | **$0.58864** |
+| **Subtotal (`data/phase1/spend.json`)** | — | — | **$0.65595** paid-equiv ($0.58864 billed†) |
 | Quoted Reddit probe (`reddit_quoted_probe.json`) | 3 | 0 | $0.00270 |
 | Maps SERP discovery (6 queries, outside ledger) | 6 | 0 | ~$0.00600 |
-| **Grand Total Phase 1** | — | — | **~$0.5973** |
+| **Grand Total Phase 1** | — | — | **~$0.6647** paid-equiv (**~$0.5973** actual charged) |
 
-### One-Command Runner for Gemini Decision 2 (once `GEMINI_API_KEY` is added to `.env`)
-
-```bash
-cd /Users/sreenivasanac/SoftwareProjects/hamsa-reviews && \
-uv run --with httpx python experiments/benchmark_models.py --arms gemini_text,gemini_mm && \
-python3 experiments/evaluate.py
-```
-
-*(Estimated cost for `gemini_text` on 157 reviews + `gemini_mm` on 31 photo-bearing reviews: ~$0.05–$0.08 on paid tier.)*
+*†Gemini calls ran on Google Free Tier (`$0.00` billed); paid-equivalent amounts at `$0.10/1M` input tokens are logged for budgeting. The completed `gemini_text` 157-item run itself was `$0.03980` paid-equiv (`$0.01836` was from the cancelled unpaced run before the 46k TPM pacer was added).*

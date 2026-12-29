@@ -1,26 +1,21 @@
-# Review Sieve (real-reviews): notes for coding agents and reviewers
+# Hamsa Reviews (`hamsa-reviews`): notes for coding agents and reviewers
 
-Search for a business; its reviews on Google Maps, Yelp, Tripadvisor and Trustpilot are fetched, each is tagged by a model, and a second model writes the verdict from the genuine ones.
+Search or paste a business across Google Maps, Yelp, Tripadvisor and Trustpilot (plus Reddit/local web mentions); reviews, photos and targeted reviewer histories are fetched, judged by a System-1 decision model (Gemini Decision 2 or Jev 1.16, optional Pangram 4.2), and a verdict LLM (Grok 4.7 default, or Gemini / OpenAI / Claude) summarizes the genuine ones and surfaces problems to watch out for.
 
-## Where things are not obvious
+See `PRODUCT.md` for full product scope and constraints.
 
-- `pipeline.py` holds the prices behind the cost estimate, beside the Jev questions and the Grok prompt.
-- Tag labels, signal names and `APP_NAME` are constants at the top of the script in `static/index.html`, which is the whole page.
+## Stack & Commands
 
-## Commands
-
-```bash
-uv run python server.py    # http://127.0.0.1:8040
-```
-
-There is no test suite. Check a change by running the server and an audit in a browser.
+- Target v2 stack: FastAPI + SQLite (`uv`) backend and React + Vite + Tailwind CSS + shadcn/ui (`pnpm`) frontend.
+- Legacy v1 (`server.py`, `sources.py`, `pipeline.py`, `static/index.html`) stays until replaced by the rebuild PRs; run legacy locally with `uv run python server.py` (port 8040).
+- Live site: `https://reviews.pragnyalabs.com` on Hetzner (port 8040). Do not disturb the live service until cutover.
 
 ## Rules to hold in review
 
-- All judging is done by models. No regular expressions, keyword lists or hand-set heuristics decide whether a review is genuine; code only moves data and computes averages.
-- Visitors' keys are used for one run, held in memory only, and never logged, cached or written to `data/`.
-- The server's own paid calls stay under the daily caps (`TREG_DAILY_CALL_CAP`, `PLACES_DAILY_CALL_CAP`); a new paid call counts against a cap.
-- The cheap model filters before the costly one: only reviews tagged genuine are sent to Grok.
-- The visitor sees the cost before a run; a change to what a run fetches or calls updates the estimate in `pipeline.py`.
-- No web framework and no new dependency without a reason stated in the change. Endpoints, limits and labels stay as constants at the top of their file.
-- `.env` and `data/` are never committed.
+- All judging is done by models. No regular expressions, keyword lists or hand-set heuristics decide whether a review is genuine; code only moves data, computes plain factual cross-review statistics/averages, and passes full API context (including photos where supported) to the models.
+- Visitors' keys are used for one run, held in memory only, and never logged, cached or written to SQLite or `data/`.
+- The server's own paid calls stay under daily caps (`TREG_DAILY_CALL_CAP`, `PLACES_DAILY_CALL_CAP`); every new paid server call counts against a cap.
+- The cheap System-1 decision model filters before the verdict LLM: only genuine-tagged reviews (plus aggregate counts and Reddit/community context) are sent to the verdict model.
+- Visitors see an accurate per-provider cost estimate before a run; any change to what a run fetches or calls updates the pricing table.
+- Endpoints, model IDs, limits, pricing, and labels stay as clean constants/config rather than scattered magic values.
+- `.env`, `data/`, and SQLite DB files are never committed.

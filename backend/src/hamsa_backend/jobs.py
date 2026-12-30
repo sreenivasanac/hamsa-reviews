@@ -350,6 +350,7 @@ class JobManager:
         """What each site returned. A site that fails is a warning; all of them failing ends the run."""
         ticks: dict[str, tuple[int, int]] = {}
         problems: list[Exception] = []
+        skipped: set[str] = set()
 
         async def one(e: Json) -> Json | None:
             def tick(done: int, total: int) -> None:
@@ -359,6 +360,7 @@ class JobManager:
                 quoted = e.get("reviews")
                 entry_cap = min(cap, quoted) if isinstance(quoted, int) and not isinstance(quoted, bool) and quoted >= 0 else cap
                 if entry_cap == 0:
+                    skipped.add(e["source"])
                     return {"info": {}, "reviews": [], "warnings": [], "blend_applied": False, "complete": True, "exhausted": True}
                 got = await self.reader.read(e, entry_cap, tick)
             except (SourceFetchError, DailyCapExceeded) as problem:
@@ -370,7 +372,7 @@ class JobManager:
 
         found = await asyncio.gather(*(one(e) for e in entries))
         reads = {e["source"]: got for e, got in zip(entries, found, strict=True) if got}
-        if not reads:
+        if not reads or (not (set(reads) - skipped) and problems):
             raise next((p for p in problems if isinstance(p, UserError)), UserError("None of the review sites answered. Try again in a few minutes.", 502))
         for e in entries:
             if e["source"] not in reads:

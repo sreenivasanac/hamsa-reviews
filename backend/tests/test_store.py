@@ -124,6 +124,7 @@ def test_from_env_preserves_explicit_treg_org_when_token_uses_cli(tmp_path, monk
     cfg.parent.mkdir(parents=True)
     cfg.write_text(json.dumps({"token": "cli-tok", "active_org": "cli-org"}))
     monkeypatch.setattr("hamsa_backend.config.Path.home", lambda: home)
+    monkeypatch.setattr("hamsa_backend.config.REPO_ROOT", tmp_path)
     monkeypatch.delenv("TREG_TOKEN", raising=False)
     monkeypatch.setenv("TREG_ORG", "chosen-org")
     s = Settings.from_env()

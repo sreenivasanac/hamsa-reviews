@@ -52,6 +52,18 @@ async def test_a_capped_run_tells_the_visitor(api, app, world):
     assert done["stage"] == "error" and "daily limit" in done["error"]
 
 
+async def test_a_zero_review_listing_does_not_hide_a_capped_site(api, app):
+    job = await api.ready(pick={"id": HOTEL})
+    live = app.state.jobs.get(job["job_id"])
+    for s in live.row["sources"]:
+        if s["source"] == "yelp":
+            s["reviews"] = 0
+    app.state.store.save_job(live.row)
+    app.state.reader.up.settings = replace(app.state.settings, treg_daily_cap=0)
+    done = await api.run(job, sources=[{"source": s["source"], "id": s["id"]} for s in live.row["sources"] if s["source"] in ("google", "yelp")])
+    assert done["stage"] == "error" and "daily limit" in done["error"]
+
+
 @pytest.mark.parametrize("cap,remaining", [(10, 10), (0, 0)])
 async def test_health_reports_what_is_left(api, app, cap, remaining):
     app.state.settings = replace(app.state.settings, treg_daily_cap=cap)

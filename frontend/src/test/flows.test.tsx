@@ -141,6 +141,17 @@ const setup = (more: Record<string, unknown> = {}, about = job({ sources: [listi
   serve({ "/api/job/run1": about, "/api/estimate": price(500), "/api/analyze": job({ stage: "working" }), ...more });
 const fillKeys = async (...names: string[]) => { for (const n of names) await userEvent.type(await screen.findByLabelText(`${n} API key`), `key-${n}`); };
 
+it("leaves a site out and takes it back from anywhere on its box or its name", async () => {
+  serve({ "/api/job/run1": job(), "/api/estimate": price(90) });
+  open("/run/run1");
+  const box = await screen.findByRole<HTMLInputElement>("checkbox", { name: "Read Google Maps" });
+  expect(box.checked).toBe(true);
+  await userEvent.click(box.closest(".ck")!); // the 44px square a finger gets, not the 22px box in it
+  expect(box.checked).toBe(false);
+  await userEvent.click(screen.getByText("Google Maps"));
+  expect(box.checked).toBe(true);
+});
+
 it("cannot be started at the price of an earlier choice", async () => {
   const slow = later<Estimate>();
   const calls = setup({ "/api/estimate": (_: URLSearchParams, init: RequestInit) => (JSON.parse(String(init.body)).per_site === 1500 ? slow.answer : price(500)) });

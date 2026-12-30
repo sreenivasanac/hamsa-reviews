@@ -127,12 +127,12 @@ export function RunSetupPanel({ job, onStarted }: { job: Job; onStarted: (job: J
                 const shown = own.find((x) => x.id === choice?.id) ?? own[0];
                 return (
                   <li className="src" key={source}>
-                    <span className="ck">
+                    <label className="ck">
                       {looking ? <LoaderCircle size={22} className="spin" aria-hidden />
-                        : <input type="checkbox" aria-label={`Read ${SOURCES[source]}`} checked={!!choice} disabled={!own.length} onChange={(e) => setPicked((p) => ({ ...p, [source]: e.target.checked ? shown!.id : null }))} />}
-                    </span>
+                        : <input type="checkbox" id={`read-${source}`} aria-label={`Read ${SOURCES[source]}`} checked={!!choice} disabled={!own.length} onChange={(e) => setPicked((p) => ({ ...p, [source]: e.target.checked ? shown!.id : null }))} />}
+                    </label>
                     <span>
-                      <b>{SOURCES[source]}</b><br />
+                      <label htmlFor={`read-${source}`}><b>{SOURCES[source]}</b></label><br />
                       {looking ? <span className="sm muted">Looking for this business</span>
                         : !own.length ? <span className="sm muted">{failed ? "This site did not answer the search" : "No listing found"}</span>
                         : own.length > 1 ? (

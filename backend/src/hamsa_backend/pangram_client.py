@@ -138,7 +138,8 @@ class PangramCheck:
                       receipt: dict[str, Any] | None = None) -> list[str]:
         batch = content_hash("\n".join(sorted(i["id"] for i in items)))
         pending = bool(receipt and receipt["status"] == PENDING)
-        if not (pending and receipt["content_hash"] == batch):  # a repeat of an unanswered submission may already be paid for
+        replay = pending and receipt["content_hash"] == batch
+        if not replay:  # a repeat of an unanswered submission may already be paid for
             price = Decimal(units) * Decimal(str(c.PANGRAM_USD_PER_UNIT))
             available = await balance(self.client)
             if available < price:
@@ -155,7 +156,7 @@ class PangramCheck:
         try:
             sent = await _call(self.client.submit_bulk, items=items, model=c.PANGRAM_MODEL, idempotency_key=key)
         except ProviderError as e:
-            if e.upstream_status in REFUSED:  # nothing was started, so the next run checks the credit again
+            if e.upstream_status in REFUSED and not replay:  # nothing was started, so the next run checks the credit again
                 self.store.finish_pangram(self.token_hash, "failed")
             raise
         if not isinstance(sent, dict) or not sent.get("bulk_id"):

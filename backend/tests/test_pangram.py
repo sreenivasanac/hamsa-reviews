@@ -7,7 +7,7 @@ from pangram import Pangram
 from hamsa_backend.errors import ProviderError, UserError
 from hamsa_backend.pangram_client import PangramCheck, content_hash, resume_token
 
-from .fakes import HOTEL
+from .fakes import HOTEL, FakePangram, bulk_error
 from .helpers import review
 
 LONG = [review(n, text=f"review {n} " + "word " * 60) for n in range(3)]
@@ -241,7 +241,7 @@ async def test_a_run_that_starts_a_new_check_returns_its_new_token(api, app, wor
     assert app.state.store.pangram_receipt(content_hash(old))["bulk_id"] == "bulk-1"
 
 
-async def test_a_lost_submission_is_collected_even_when_it_used_up_the_credit(store, pangram):
+async def test_a_lost_submission_is_collected_even_when_it_used_up_the_credit(store, pangram, monkeypatch):
     def lose():
         pangram.credit = "0.00"
         raise ConnectionError("reply lost")
@@ -251,6 +251,10 @@ async def test_a_lost_submission_is_collected_even_when_it_used_up_the_credit(st
     with pytest.raises(ProviderError):
         await check(store, pangram, token=token)
     pangram.on_submit = None
+    with monkeypatch.context() as m:  # a refused repeat says nothing about the first submission
+        m.setattr(FakePangram, "submit_bulk", lambda *a, **kw: (_ for _ in ()).throw(bulk_error(429, "slow down")))
+        with pytest.raises(ProviderError):
+            await check(store, pangram, token=token)
     again, found, warnings = await check(store, pangram, token=token)
     assert again == token and len(found) == 3 and warnings == [] and len(pangram.jobs) == 1
 

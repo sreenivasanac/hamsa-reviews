@@ -1,3 +1,6 @@
+import struct
+import zlib
+
 import httpx
 import pytest
 
@@ -7,6 +10,20 @@ from hamsa_backend.photos import PhotoCache, check_photo_url, photo_id_for
 from .fakes import HOTEL, PNG
 
 URL = "https://lh3.googleusercontent.com/grass-cs/abc=k-no"
+
+
+def pixels(png):
+    """The decompressed image data of a PNG; fails on anything that is not a well-formed one."""
+    assert png[:8] == b"\x89PNG\r\n\x1a\n"
+    chunks, at = [], 8
+    while at < len(png):
+        size = struct.unpack(">I", png[at:at + 4])[0]
+        kind, data = png[at + 4:at + 8], png[at + 8:at + 8 + size]
+        assert struct.unpack(">I", png[at + 8 + size:at + 12 + size])[0] == zlib.crc32(kind + data)
+        chunks.append((kind, data))
+        at += 12 + size
+    assert chunks[0][0] == b"IHDR" and chunks[-1][0] == b"IEND"
+    return zlib.decompress(b"".join(d for k, d in chunks if k == b"IDAT"))
 
 
 def cache(store, tmp_path, answer):
@@ -20,6 +37,7 @@ async def test_a_cached_photo_outlives_its_link(api, world):
     sent = len(world.requests)
     r = await api.get(f"/api/photos/{photo}")
     assert (r.status_code, r.content, r.headers["content-type"]) == (200, PNG, "image/png")
+    assert pixels(r.content) == b"\x00\x80"
     assert r.headers["cache-control"] == "public, max-age=86400" and r.headers["x-content-type-options"] == "nosniff"
     assert len(world.requests) == sent
 

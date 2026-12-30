@@ -48,6 +48,32 @@ def verdict_usd(provider: str, model: str, genuine_reviews: float, gemini_tier: 
     return ((c.VERDICT_BASE_TOKENS + genuine_reviews * c.VERDICT_TOKENS_PER_REVIEW) * price_in + c.VERDICT_OUTPUT_TOKENS * price_out) / 1e6
 
 
+def verdict_line(provider: str, model: str, genuine_reviews: float, gemini_tier: str) -> dict[str, Any]:
+    usd = verdict_usd(provider, model, genuine_reviews, gemini_tier)
+    return {"provider": provider, "model": model, "for": "writing the brief", "usd": usd, "max_usd": round(usd * c.VERDICT_ATTEMPTS, 4),
+            "note": "If the first answer cannot be used, it is asked for once more on your key. The maximum includes that."}
+
+
+def _priced(providers: list[dict[str, Any]], **rest: Any) -> dict[str, Any]:
+    for p in providers:
+        p["usd"] = round(p["usd"], 4)
+    return {"providers": providers, "total_usd": round(sum(p["usd"] for p in providers), 4),
+            "max_total_usd": round(sum(p.get("max_usd", p["usd"]) for p in providers), 4), **rest}
+
+
+def _free_gemini_warnings(options: Any) -> list[str]:
+    if options.verdict_provider != "gemini" or options.gemini_tier != "free":
+        return []
+    return ["On Gemini's free tier a long brief may be refused for size. Choose another provider if it fails."]
+
+
+def estimate_refocus(genuine_reviews: int, options: Any) -> dict[str, Any]:
+    """The price of one more brief from stored reviews: only the verdict model is paid."""
+    model = verdict_model(options.verdict_provider, options.verdict_model)
+    return _priced([verdict_line(options.verdict_provider, model, genuine_reviews, options.gemini_tier)], reviews=genuine_reviews,
+                   paid_by_server_usd=0.0, seconds=c.VERDICT_SECONDS, warnings=_free_gemini_warnings(options))
+
+
 def estimate(sources: list[dict[str, Any]], options: Any, sample: dict[str, float]) -> dict[str, Any]:
     """Per-provider USD, seconds and warnings. `sources` are {source, reviews}; an unknown count is taken as the full cap."""
     if not sources:
@@ -74,11 +100,8 @@ def estimate(sources: list[dict[str, Any]], options: Any, sample: dict[str, floa
             warnings.append(f"Gemini's free tier allows 50,000 tokens a minute, so judging {n} reviews takes about {max(1, round(judge_seconds / 60))} minutes.")
 
     model = verdict_model(options.verdict_provider, options.verdict_model)
-    providers = [{**judge, "for": "judging each review"}, {
-        "provider": options.verdict_provider, "model": model, "for": "writing the brief",
-        "usd": verdict_usd(options.verdict_provider, model, n * c.GENUINE_SHARE_ESTIMATE, options.gemini_tier)}]
-    if options.verdict_provider == "gemini" and free_gemini:
-        warnings.append("On Gemini's free tier a long brief may be refused for size. Choose another provider if it fails.")
+    providers = [{**judge, "for": "judging each review"}, verdict_line(options.verdict_provider, model, n * c.GENUINE_SHARE_ESTIMATE, options.gemini_tier)]
+    warnings += _free_gemini_warnings(options)
     pangram_seconds = 0.0
     if options.use_pangram:
         units = n * sample["pangram_units_per_review"]
@@ -86,17 +109,12 @@ def estimate(sources: list[dict[str, Any]], options: Any, sample: dict[str, floa
                           "max_usd": round(units * c.PANGRAM_USD_PER_UNIT * c.PANGRAM_BUDGET_MARGIN, 4), "reviews": round(n * sample["long_share"])})
         pangram_seconds = 60.0
         warnings.append("Pangram's API spends API credit only; credits bought for its website do not count.")
-    for p in providers:
-        p["usd"] = round(p["usd"], 4)
 
     fetch_seconds = max(PAGE_SECONDS * (1 + math.ceil(k / PAGE_SIZES[s])) for s, k in reads.items())
     history_seconds = c.HISTORY_PER_PLACE / c.HISTORY_WORKERS * 6.2 if "google" in reads else 0
     server_calls = sum((1 + math.ceil(k / PAGE_SIZES[s])) * c.TREG_PRICES[f"{s}_reviews"] for s, k in reads.items())
     server_calls += c.HISTORY_PER_PLACE * c.TREG_PRICES["google_reviewer"] * ("google" in reads)
     server_calls += c.TREG_PRICES["reddit_search"] + c.REDDIT_DETAIL_CAP * (c.TREG_PRICES["reddit_post"] + c.TREG_PRICES["reddit_comments"])
-    return {
-        "reviews": n, "reviews_per_source": reads, "providers": providers, "total_usd": round(sum(p["usd"] for p in providers), 4),
-        "paid_by_server_usd": round(server_calls, 4),
-        "seconds": round(fetch_seconds + history_seconds + judge_seconds + pangram_seconds + c.VERDICT_SECONDS),
-        "warnings": warnings,
-    }
+    return _priced(
+        providers, reviews=n, reviews_per_source=reads, paid_by_server_usd=round(server_calls, 4),
+        seconds=round(fetch_seconds + history_seconds + judge_seconds + pangram_seconds + c.VERDICT_SECONDS), warnings=warnings)

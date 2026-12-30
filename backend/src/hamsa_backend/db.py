@@ -33,10 +33,13 @@ CREATE INDEX IF NOT EXISTS briefs_tier ON briefs (verdict_tier);
 CREATE INDEX IF NOT EXISTS briefs_gap ON briefs (inflation_gap);
 CREATE INDEX IF NOT EXISTS briefs_generated ON briefs (generated_at DESC);
 CREATE TABLE IF NOT EXISTS reviews (
-  review_id TEXT, place_key TEXT, source TEXT, date TEXT, time_iso TEXT, stars INTEGER, title TEXT, text TEXT, word_count INTEGER,
+  review_id TEXT, place_key TEXT, run_id TEXT NOT NULL DEFAULT '', source TEXT, date TEXT, time_iso TEXT, stars INTEGER, title TEXT, text TEXT, word_count INTEGER,
   has_photos INTEGER, fetch_bucket TEXT, verdict TEXT, weight REAL, reports_problem REAL, likes INTEGER, link TEXT, author_json TEXT,
   photos_json TEXT, owner_reply_json TEXT, facts_json TEXT, forensics_json TEXT, scores_json TEXT, pangram_json TEXT,
-  PRIMARY KEY (place_key, review_id));
+  PRIMARY KEY (place_key, run_id, review_id));
+CREATE TABLE IF NOT EXISTS focused_runs (
+  job_id TEXT PRIMARY KEY, place_key TEXT, place_json TEXT, sources_json TEXT, reddit_json TEXT, created_at REAL);
+CREATE INDEX IF NOT EXISTS focused_runs_place ON focused_runs (place_key, created_at DESC);
 CREATE INDEX IF NOT EXISTS reviews_verdict ON reviews (place_key, verdict);
 CREATE INDEX IF NOT EXISTS reviews_bucket ON reviews (place_key, fetch_bucket);
 CREATE INDEX IF NOT EXISTS reviews_source ON reviews (place_key, source, stars);
@@ -58,6 +61,7 @@ CREATE TABLE IF NOT EXISTS pangram_cache (
 """
 JOB_JSON = ("place", "sources", "searching", "unsearched", "sample", "ident", "warnings")
 BRIEF_JSON = ("sources", "place", "brief", "numbers", "evidence", "reddit", "warnings")
+RUN_JSON = ("place", "sources", "reddit")  # what a private run keeps besides its reviews; never its purpose
 REVIEW_JSON = ("author", "photos", "owner_reply", "facts", "forensics", "scores", "pangram")
 CARD_COLUMNS = (
     "place_key, name, address, city, category, verdict_tier, headline_recommendation, listed_rating, calibrated_rating, "
@@ -163,9 +167,6 @@ class Store:
     def get_job(self, job_id: str) -> dict[str, Any] | None:
         return self._job(self._one("SELECT * FROM jobs WHERE job_id = ? AND created_at > ?", (job_id, time.time() - c.JOB_TTL_SECONDS)))
 
-    def latest_job_for_place(self, place_key: str) -> dict[str, Any] | None:
-        return self._job(self._one("SELECT * FROM jobs WHERE place_key = ? AND stage = 'done' ORDER BY updated_at DESC LIMIT 1", (place_key,)))
-
     def recover_jobs(self) -> int:
         """Jobs that were running when the process died can never finish: say so, and keep what they had found."""
         with self.write() as db:
@@ -174,37 +175,46 @@ class Store:
                 "searching_json = '[]', updated_at = ? WHERE stage IN ('matching', 'working')", (time.time(),)).rowcount
 
     # --- briefs and reviews -----------------------------------------------------
-    def save_run(self, place_key: str, reviews: list[dict[str, Any]], result: dict[str, Any] | None) -> None:
-        """Store scored reviews and, for a purpose-neutral run, the public brief, in one transaction.
-
-        `result` is None for a run narrowed to a visit purpose. Its reviews are then merged in, never swapped, so the
-        review ids an existing public brief points at stay valid.
-        """
+    def save_run(self, place_key: str, reviews: list[dict[str, Any]], result: dict[str, Any]) -> None:
+        """Store a purpose-neutral run as the place's public brief, replacing the earlier one and its reviews in one transaction."""
         with self.write() as db:
-            if result:
-                db.execute("DELETE FROM reviews WHERE place_key = ?", (place_key,))
-            for r in reviews:
-                scores = r.get("scores") or {}
-                row = {
-                    "review_id": r["id"], "place_key": place_key, "source": r["source"], "date": r["date"], "time_iso": r.get("time"),
-                    "stars": r["stars"], "title": r.get("title"), "text": r.get("text"), "word_count": len((r.get("text") or "").split()),
-                    "has_photos": int(bool(r.get("photos"))), "fetch_bucket": r["fetch_bucket"], "verdict": r["verdict"],
-                    "weight": scores.get("weight"), "reports_problem": scores.get("reports_problem"), "likes": r.get("likes") or 0,
-                    "link": r.get("link"), **{f"{k}_json": _dump(r.get(k)) for k in REVIEW_JSON},
-                }
-                db.execute(f"INSERT OR REPLACE INTO reviews ({','.join(row)}) VALUES ({','.join('?' * len(row))})", list(row.values()))
-            if result:
-                place, brief, numbers = result["place"], result["brief"], result["numbers"]
-                row = {
-                    "place_key": place_key, "schema_version": c.SCHEMA_VERSION, "name": place.get("name"), "address": place.get("address"),
-                    "city": place.get("city"), "category": place.get("category"), "verdict_tier": brief["verdict_tier"],
-                    "headline_recommendation": brief["headline_recommendation"], "listed_rating": numbers["listed_rating"],
-                    "calibrated_rating": brief["calibrated_rating"], "inflation_gap": numbers["inflation_gap"],
-                    "reviews_total": numbers["reviews_total"], "genuine_count": numbers["genuine_count"],
-                    "noise_filtered_count": numbers["noise_filtered_count"], "generated_at": result["generated_at"],
-                    **{f"{k}_json": _dump(result[k]) for k in BRIEF_JSON},
-                }
-                db.execute(f"INSERT OR REPLACE INTO briefs ({','.join(row)}) VALUES ({','.join('?' * len(row))})", list(row.values()))
+            db.execute("DELETE FROM reviews WHERE place_key = ? AND run_id = ''", (place_key,))
+            self._insert_reviews(db, place_key, "", reviews)
+            place, brief, numbers = result["place"], result["brief"], result["numbers"]
+            row = {
+                "place_key": place_key, "schema_version": c.SCHEMA_VERSION, "name": place.get("name"), "address": place.get("address"),
+                "city": place.get("city"), "category": place.get("category"), "verdict_tier": brief["verdict_tier"],
+                "headline_recommendation": brief["headline_recommendation"], "listed_rating": numbers["listed_rating"],
+                "calibrated_rating": brief["calibrated_rating"], "inflation_gap": numbers["inflation_gap"],
+                "reviews_total": numbers["reviews_total"], "genuine_count": numbers["genuine_count"],
+                "noise_filtered_count": numbers["noise_filtered_count"], "generated_at": result["generated_at"],
+                **{f"{k}_json": _dump(result[k]) for k in BRIEF_JSON},
+            }
+            db.execute(f"INSERT OR REPLACE INTO briefs ({','.join(row)}) VALUES ({','.join('?' * len(row))})", list(row.values()))
+
+    def save_focused_run(self, job_id: str, place_key: str, reviews: list[dict[str, Any]], run: dict[str, Any]) -> None:
+        """Store what a run narrowed to a visit purpose read, apart from the public brief's reviews. Old private runs go,
+        except the latest of each place."""
+        now = time.time()
+        with self.write() as db:
+            db.execute("INSERT OR REPLACE INTO focused_runs VALUES (?, ?, ?, ?, ?, ?)", (job_id, place_key, *(_dump(run[k]) for k in RUN_JSON), now))
+            db.execute("DELETE FROM focused_runs WHERE created_at < ? AND EXISTS (SELECT 1 FROM focused_runs AS later "
+                       "WHERE later.place_key = focused_runs.place_key AND later.created_at > focused_runs.created_at)", (now - c.JOB_TTL_SECONDS,))
+            db.execute("DELETE FROM reviews WHERE run_id = ? OR (run_id != '' AND run_id NOT IN (SELECT job_id FROM focused_runs))", (job_id,))
+            self._insert_reviews(db, place_key, job_id, reviews)
+
+    @staticmethod
+    def _insert_reviews(db: sqlite3.Connection, place_key: str, run_id: str, reviews: list[dict[str, Any]]) -> None:
+        for r in reviews:
+            scores = r.get("scores") or {}
+            row = {
+                "review_id": r["id"], "place_key": place_key, "run_id": run_id, "source": r["source"], "date": r["date"], "time_iso": r.get("time"),
+                "stars": r["stars"], "title": r.get("title"), "text": r.get("text"), "word_count": len((r.get("text") or "").split()),
+                "has_photos": int(bool(r.get("photos"))), "fetch_bucket": r["fetch_bucket"], "verdict": r["verdict"],
+                "weight": scores.get("weight"), "reports_problem": scores.get("reports_problem"), "likes": r.get("likes") or 0,
+                "link": r.get("link"), **{f"{k}_json": _dump(r.get(k)) for k in REVIEW_JSON},
+            }
+            db.execute(f"INSERT OR REPLACE INTO reviews ({','.join(row)}) VALUES ({','.join('?' * len(row))})", list(row.values()))
 
     def get_result(self, place_key: str) -> dict[str, Any] | None:
         row = self._one("SELECT * FROM briefs WHERE place_key = ? AND schema_version = ?", (place_key, c.SCHEMA_VERSION))
@@ -240,16 +250,32 @@ class Store:
             "likes": row["likes"], "link": row["link"], **{k: json.loads(row[f"{k}_json"] or "null") for k in REVIEW_JSON},
         }
 
-    def place_reviews(self, place_key: str) -> list[dict[str, Any]]:
-        return [self._review(r) for r in self._all("SELECT * FROM reviews WHERE place_key = ? ORDER BY date DESC, review_id", (place_key,))]
+    def evidence_run(self, place_key: str, job_id: str | None = None) -> dict[str, Any] | None:
+        """{run_id, place, sources, reddit} of the run whose reviews answer for a place: the given job's own; without a
+        job the public brief's (run_id ''), or the latest private run's while there is no public one."""
+        if job_id:
+            row = self._one("SELECT * FROM focused_runs WHERE job_id = ? AND place_key = ?", (job_id, place_key))
+            if row is None and (self.get_job(job_id) or {}).get("place_key") != place_key:
+                return None
+        else:
+            row = None
+        if row is None:
+            if public := self.get_result(place_key):
+                return {"run_id": "", **{k: public[k] for k in RUN_JSON}}
+            if not job_id:
+                row = self._one("SELECT * FROM focused_runs WHERE place_key = ? ORDER BY created_at DESC LIMIT 1", (place_key,))
+        return {"run_id": row["job_id"], **{k: json.loads(row[f"{k}_json"]) for k in RUN_JSON}} if row else None
 
-    def list_reviews(self, place_key: str, *, verdict: str | None = None, source: str | None = None, stars: int | None = None,
+    def place_reviews(self, place_key: str, run_id: str = "") -> list[dict[str, Any]]:
+        return [self._review(r) for r in self._all("SELECT * FROM reviews WHERE place_key = ? AND run_id = ? ORDER BY date DESC, review_id", (place_key, run_id))]
+
+    def list_reviews(self, place_key: str, run_id: str = "", *, verdict: str | None = None, source: str | None = None, stars: int | None = None,
                      has_photos: bool | None = None, fetch_bucket: str | None = None, q: str = "", sort: str = "newest",
                      page: int = 1, page_size: int = 20) -> dict[str, Any] | None:
-        """One page of a place's reviews, or None when nothing is stored for it. `verdict=genuine` covers both genuine tags."""
-        if self._one("SELECT 1 FROM reviews WHERE place_key = ? LIMIT 1", (place_key,)) is None:
+        """One page of the reviews one run read, or None when nothing is stored for it. `verdict=genuine` covers both genuine tags."""
+        if self._one("SELECT 1 FROM reviews WHERE place_key = ? AND run_id = ? LIMIT 1", (place_key, run_id)) is None:
             return None
-        where, args = ["place_key = ?"], [place_key]
+        where, args = ["place_key = ?", "run_id = ?"], [place_key, run_id]
         if verdict == "genuine":
             where.append("verdict IN (?, ?)")
             args += c.GENUINE_VERDICTS

@@ -15,13 +15,13 @@ import httpx
 from . import config as c
 from .db import Store
 from .errors import DailyCapExceeded, SourceFetchError, UserError
-from .estimator import estimate, sample_of, site_cap, verdict_model
-from .forensics import analyse, build_evidence
-from .inputs import Finder, follow_google_link, parse_pasted, place_key, with_google
+from .estimator import estimate, estimate_refocus, sample_of, site_cap, verdict_model
+from .forensics import analyse, build_evidence, is_genuine
+from .inputs import DATA_ID, PLACE_ID, Finder, follow_google_link, parse_pasted, place_key, with_google
 from .net import HttpFailure, request_json
 from .pangram_client import PangramCheck, balance, resume_token
 from .photos import PhotoCache
-from .schemas import AnalyzeRequest, Keys, PlaceRequest, RefocusRequest, RunOptions
+from .schemas import AnalyzeRequest, EstimateRequest, Keys, PlaceRequest, RefocusRequest, RunOptions
 from .sources import Reader, Upstream
 from .system1 import System1, build_state, provider_message
 from .verdict import synthesize
@@ -161,7 +161,7 @@ class JobManager:
         known: Json = {}
         if request.pick:
             source, ident = "google", request.pick.id
-            if parse_pasted(ident).source != "google":
+            if not (PLACE_ID.fullmatch(ident) or DATA_ID.fullmatch(ident)):
                 raise UserError("Pick a business from the list, or paste its link.")
             known = {"name": request.pick.name, "address": request.pick.address}
         elif request.q:
@@ -224,10 +224,21 @@ class JobManager:
         """What the run would cost; with a job, from the review counts and text lengths already seen."""
         if live:
             sources = self._chosen(live, choices) if choices else [e for e in live.row["sources"] if e["selected"]]
-            sample = live.row["sample"] or sample
+            sample = live.row["sample"]  # never the caller's: the run's spending limit is worked out from this one too
         else:
             sources = [s.model_dump() for s in choices]
         return estimate(sources, options, sample or c.SAMPLE_DEFAULTS)
+
+    def estimate_refocus(self, request: EstimateRequest) -> Json:
+        """What `refocus` would cost for the same place, job and model."""
+        run = self._evidence(request.place_key or "", request.job)
+        return estimate_refocus(sum(map(is_genuine, self.store.place_reviews(request.place_key, run["run_id"]))), request)
+
+    def _evidence(self, key: str, job_id: str | None) -> Json:
+        run = self.store.evidence_run(key, job_id)
+        if not run:
+            raise UserError("There is no brief for this business yet.", 404)
+        return run
 
     def _startable(self, live: Live) -> None:
         if live.row["stage"] not in ("ready", "error") or not live.row["sources"]:
@@ -309,17 +320,17 @@ class JobManager:
                                         reddit=reddit, purpose=options.visit_purpose, retry_base=self.settings.retry_base_seconds, now=now)
         for note in notes:
             live.warn(note)
-        result = None
+        sources = [{"source": e["source"], "id": e["id"], "link": e.get("link"), **listings[e["source"]], "reviews_read": len(reads[e["source"]]["reviews"]),
+                    "blend_applied": reads[e["source"]]["blend_applied"]} for e in entries if e["source"] in reads]
         if options.visit_purpose:
             live.focused_brief = brief.model_dump()
+            self.store.save_focused_run(row["job_id"], key, reviews, {"place": place, "sources": sources, "reddit": reddit})
         else:
             listed = numbers["listed_rating"]
             numbers["inflation_gap"] = round(listed - brief.calibrated_rating, 2) if listed else None
-            sources = [{"source": e["source"], "id": e["id"], "link": e.get("link"), **listings[e["source"]], "reviews_read": len(reads[e["source"]]["reviews"]),
-                        "blend_applied": reads[e["source"]]["blend_applied"]} for e in entries if e["source"] in reads]
             result = {"place": place, "sources": sources, "brief": brief.model_dump(), "numbers": numbers, "evidence": evidence, "reddit": reddit,
                       "warnings": row["warnings"], "generated_at": now.isoformat(timespec="seconds")}
-        self.store.save_run(key, reviews, result)
+            self.store.save_run(key, reviews, result)
         self._update(live, "done", stage="done", label="Done")
 
     async def _read_all(self, live: Live, entries: list[Json], cap: int) -> dict[str, Json]:
@@ -374,15 +385,13 @@ class JobManager:
     # --- a stored place, asked about for one purpose ------------------------------
     async def refocus(self, key: str, request: RefocusRequest) -> Json:
         """A brief for one visit purpose from stored reviews. Nothing is fetched, judged again or stored."""
-        reviews, result = self.store.place_reviews(key), self.store.get_result(key)
-        job = None if result else self.store.latest_job_for_place(key)
-        if not reviews or not (result or job):
-            raise UserError("There is no brief for this business yet.", 404)
+        run = self._evidence(key, request.job)
+        reviews = self.store.place_reviews(key, run["run_id"])
         model = verdict_model(request.verdict_provider, request.verdict_model)
         verdict_key = need_key(request.keys, request.verdict_provider)
-        listings = {s["source"]: s for s in (result["sources"] if result else [e for e in job["sources"] if e["selected"]])}
+        listings = {s["source"]: s for s in run["sources"]}
         numbers, evidence = build_evidence(reviews, listings, {}, datetime.now(UTC))
         brief, warnings = await synthesize(
-            self.client, request.verdict_provider, model, verdict_key, place=(result or job)["place"], numbers=numbers, evidence=evidence, reviews=reviews,
-            reddit=result["reddit"] if result else [], purpose=request.visit_purpose, retry_base=self.settings.retry_base_seconds)
+            self.client, request.verdict_provider, model, verdict_key, place=run["place"], numbers=numbers, evidence=evidence, reviews=reviews,
+            reddit=run["reddit"], purpose=request.visit_purpose, retry_base=self.settings.retry_base_seconds)
         return {"place_key": key, "focused_brief": brief.model_dump(), "warnings": warnings}

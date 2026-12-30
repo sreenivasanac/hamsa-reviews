@@ -6,11 +6,19 @@ Any host that is not listed here is refused, so no test can reach the network.
 """
 import json
 import re
+import struct
+import zlib
 from datetime import UTC, datetime, timedelta
 
 import httpx
 
-PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 64
+
+def png_chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+
+# One real 1x1 grey pixel, so a photo test proves that a browser could show what is served
+PNG = b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0)) + png_chunk(b"IDAT", zlib.compress(b"\x00\x80")) + png_chunk(b"IEND", b"")
 HOTEL = "ChIJhotelValencia01"
 GLASS = "ChIJsafeliteGlass01"
 OTHER = "ChIJotherBranch001"
@@ -310,9 +318,15 @@ class PangramAccount:
 
     def __init__(self, credit="50.00"):
         self.credit, self.jobs, self.submitted, self.outcome, self.on_poll = credit, {}, [], "succeeded", None
+        self.unreadable = 0  # how many of a job's texts fail
 
     def client(self, key):
         return FakePangram(self, key)
+
+
+def bulk_error(status, body):
+    """pangram-sdk 1.2.0 raises a plain ValueError from its bulk calls; only its account calls carry `status_code`."""
+    return ValueError(f"Error returned by API: [{status}] {body}")
 
 
 class PangramFailure(ValueError):
@@ -340,7 +354,7 @@ class FakePangram:
     def _job(self, bulk_id):
         key, items = self.account.jobs[bulk_id]
         if key != self.key:
-            raise PangramFailure(f"HTTP 404 for key {self.key}", 404)
+            raise bulk_error(404, f"no such job for key {self.key}")
         return items
 
     def get_bulk_status(self, bulk_id):
@@ -350,6 +364,7 @@ class FakePangram:
         return {"bulk_id": bulk_id, "status": self.account.outcome, "total_items": len(items), "completed_items": len(items)}
 
     def get_bulk_results(self, bulk_id):
-        return {"items": [{"id": i["id"], "index": n, "stage": "done", "error": None, "result": {
-            "prediction_short": "Human", "fraction_ai": 0.0, "fraction_ai_assisted": 0.0, "fraction_human": 1.0, "headline": "Human"}}
-            for n, i in enumerate(self._job(bulk_id))], "failed_items": 0}
+        rows = [{"id": i["id"], "index": n, "task_id": f"t{n}", "stage": "done", "error": None} for n, i in enumerate(self._job(bulk_id))]
+        good = len(rows) - self.account.unreadable
+        return {"bulk_id": bulk_id, "total_items": len(rows), "failed_items": [{**r, "stage": "failed", "error": "unreadable"} for r in rows[good:]], "items": [
+            {**r, "result": {"prediction_short": "Human", "fraction_ai": 0.0, "fraction_ai_assisted": 0.0, "fraction_human": 1.0, "headline": "Human"}} for r in rows[:good]]}

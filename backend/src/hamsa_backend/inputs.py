@@ -139,10 +139,14 @@ class Finder:
             r = await self.up.treg("google_search", body={"query": q, "limit": c.SUGGEST_LIMIT, **({"location": near} if near else {})}, timeout=30)
         except SourceFetchError:
             raise UserError("Business search is not answering just now. Try again, or paste a Google Maps link.", 502) from None
+        if not isinstance(r.get("rows"), list):
+            raise UserError("Business search is not answering just now. Try again, or paste a Google Maps link.", 502)
         out = [{**candidate("google", x["place_id"], x.get("name"), x.get("address"), {"rating": x.get("rating"), "reviews": x.get("review_count"), "link": x.get("url")}),
                 "category": x.get("category"), "phone": x.get("phone"), "website": x.get("website"), "lat": x.get("latitude"),
-                "lon": x.get("longitude"), "cid": x.get("cid")} for x in r.get("rows") or [] if x.get("place_id")]
+                "lon": x.get("longitude"), "cid": x.get("cid")} for x in r["rows"] if x.get("place_id")]
         self.store.cache_put(key, out)
+        for x in out:  # what a picked business is described by if Google Places is still down then
+            self.store.cache_put(f"candidate:google:{x['id']}", x)
         return out
 
     async def details(self, place_id: str, session: str = "") -> Json:
@@ -171,7 +175,11 @@ class Finder:
 
     async def resolve_google(self, ident: str, known: Json, session: str = "") -> tuple[Json, Json]:
         """(place, google source entry) of a Google id. A map id is swapped for the place id when both name the same listing."""
-        place = {**known, **(await self.details(ident, session) if ident.startswith("ChIJ") else {})}
+        place = {k: v for k, v in known.items() if v is not None}
+        if ident.startswith("ChIJ"):
+            searched = self.store.cache_get(f"candidate:google:{ident}") or {}
+            place |= {k: searched[k] for k in (*PLACE_FIELDS, "rating", "reviews") if searched.get(k) is not None}
+            place |= await self.details(ident, session)
         info: Json = {}
         try:
             info = (await self.reader.probe({"source": "google", "id": ident}))["info"]
@@ -239,16 +247,24 @@ class Finder:
         return {"name": entry["name"], "address": location or None, "city": location or None, "link": pasted.link}, entry
 
     async def _from_trustpilot(self, pasted: Pasted) -> tuple[Json, Json]:
-        entry = candidate("trustpilot", pasted.id, pasted.id, f"Company-wide reviews for {pasted.id}", {"link": pasted.link})
-        info = await self._probe(entry)
-        entry.update(name=info.get("name") or pasted.id, rating=info.get("rating"), reviews=info.get("reviews"))
-        return {"name": entry["name"], "website": f"https://{pasted.id}", "link": pasted.link}, entry
+        bare = pasted.id.removeprefix("www.")
+        try:
+            entry = await self.reader.trustpilot_listing(pasted.id, f"www.{bare}" if pasted.id == bare else bare)
+        except SourceFetchError:
+            entry = None
+        if not entry:
+            raise self._no_reviews("trustpilot")
+        return {"name": entry["name"], "website": f"https://{entry['id']}", "link": entry["link"]}, entry
 
     async def _probe(self, entry: Json) -> Json:
         try:
             return (await self.reader.probe(entry))["info"]
         except SourceFetchError:
-            raise UserError(f"{c.SOURCES[entry['source']]} returned no reviews for that link. Check it, or search for the business by name.", 502) from None
+            raise self._no_reviews(entry["source"]) from None
+
+    @staticmethod
+    def _no_reviews(source: str) -> UserError:
+        return UserError(f"{c.SOURCES[source]} returned no reviews for that link. Check it, or search for the business by name.", 502)
 
 
 PLACE_FIELDS = ("name", "address", "city", "category", "phone", "website", "link", "lat", "lon", "data_id")

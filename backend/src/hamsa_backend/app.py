@@ -122,6 +122,8 @@ def create_app(settings: c.Settings | None = None, transport: httpx.AsyncBaseTra
     # --- price, balance, run ------------------------------------------------------
     @app.post("/api/estimate")
     async def price(body: EstimateRequest) -> dict[str, Any]:
+        if body.place_key:
+            return jobs().estimate_refocus(body)
         live = jobs().get(body.job) if body.job else None
         return jobs().estimate(body, live, body.sources, body.sample.model_dump() if body.sample else None)
 
@@ -168,8 +170,10 @@ def create_app(settings: c.Settings | None = None, transport: httpx.AsyncBaseTra
     async def reviews(key: PlaceKey, verdict: Literal["genuine"] | ReviewVerdict | None = None, source: Source | None = None,
                       stars: Annotated[int | None, Query(ge=1, le=5)] = None, has_photos: bool | None = None,
                       fetch_bucket: Literal["recent", "low_star"] | None = None, q: Search = "", sort: Literal[*REVIEW_SORTS] = "newest",
-                      page: PageNumber = 1, page_size: PageSize = 20) -> dict[str, Any]:
-        found = store().list_reviews(key, verdict=verdict, source=source, stars=stars, has_photos=has_photos, fetch_bucket=fetch_bucket, q=q,
+                      page: PageNumber = 1, page_size: PageSize = 20,
+                      job: Annotated[str | None, Query(max_length=32, description="A private run's own evidence")] = None) -> dict[str, Any]:
+        run = store().evidence_run(key, job)
+        found = run and store().list_reviews(key, run["run_id"], verdict=verdict, source=source, stars=stars, has_photos=has_photos, fetch_bucket=fetch_bucket, q=q,
                                      sort=sort, page=page, page_size=page_size)
         if found is None:
             raise UserError("There are no stored reviews for this business.", 404)

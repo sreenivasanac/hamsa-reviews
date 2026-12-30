@@ -1,9 +1,10 @@
 import sqlite3
 
 import pytest
+from pangram import Pangram
 
 from hamsa_backend.errors import ProviderError, UserError
-from hamsa_backend.pangram_client import PangramCheck, resume_token
+from hamsa_backend.pangram_client import PangramCheck, content_hash, resume_token
 
 from .fakes import HOTEL
 from .helpers import review
@@ -118,3 +119,93 @@ async def test_a_run_returns_the_token_and_feeds_the_judge(api, world, pangram):
     rows = (await api.get(f"/api/result/{HOTEL}/reviews")).json()["results"]
     assert rows[0]["pangram"]["prediction_short"] == "Human"
     assert b"ai_text_detector" in b"".join(r.content for r in world.requests if r.url.host == "api.typesafe.ai")
+
+
+# --- the real SDK over a faked connection: its bulk calls raise a plain ValueError ----
+class Answer:
+    def __init__(self, status, body):
+        self.status_code, self.body, self.text, self.headers = status, body, f"key=SECRET {body}", {}
+
+    def json(self):
+        return self.body
+
+
+def connect(monkeypatch, *, get=None, post=None):
+    """Answer the SDK's requests from `get(url)` and `post(url)`, and list what was asked."""
+    asked = []
+    for name, answer in (("get", get), ("post", post)):
+        monkeypatch.setattr(f"pangram.text_classifier.requests.{name}", lambda url, _answer=answer, _name=name, **kw: asked.append((_name, url, kw)) or _answer(url))
+    return asked
+
+
+CREDIT = {"purchased_balance_usd": "50.00", "subscription_included_balance_usd": "0.00", "available_balance_usd": "50.00"}
+
+
+async def sdk_check(store, token):
+    return await PangramCheck(store, Pangram(api_key="k"), token, 0).run(LONG, 10.0, "job", "P", quiet)
+
+
+async def test_a_receipt_this_account_cannot_open_is_kept_and_then_replaced(store, pangram, monkeypatch):
+    pangram.outcome = "running"
+    token, _, _ = await check(store, pangram, timeout=0)
+    asked = connect(monkeypatch, get=lambda url: Answer(404, "not found"))
+    found, warnings = await sdk_check(store, resume_token(store, token))
+    assert found == {} and len(asked) == 1  # one look, and nothing bought without saying so first
+    assert len(warnings) == 1 and "cannot open" in warnings[0] and "billed again" in warnings[0] and "SECRET" not in warnings[0]
+
+    # back with the key that paid: the same job is still there
+    assert resume_token(store, token) == token
+    pangram.outcome = "succeeded"
+    _, found, warnings = await check(store, pangram, token=token)
+    assert len(found) == 3 and warnings == [] and len(pangram.submitted) == 1
+
+
+async def test_after_that_warning_the_next_run_starts_its_own_check(store, pangram, monkeypatch):
+    pangram.outcome = "running"
+    token, _, _ = await check(store, pangram, timeout=0)
+    results = {}
+
+    def get(url):
+        if url.endswith("/balance"):
+            return Answer(200, CREDIT)
+        if "bulk-1" in url:
+            return Answer(404, "not found")
+        if "/results" in url:
+            return Answer(200, {"bulk_id": "new", "offset": 0, "limit": 1000, "total_items": 3, "failed_items": [], "items": results["items"]})
+        return Answer(200, {"bulk_id": "new", "status": "succeeded", "total_items": 3, "completed_items": 3})
+
+    asked = connect(monkeypatch, get=get, post=lambda url: Answer(202, {"bulk_id": "new", "status": "queued", "total_items": 3, "accepted_items": 3, "failed_items": []}))
+    await sdk_check(store, token)
+    assert not [a for a in asked if a[0] == "post"]
+    results["items"] = [{"id": content_hash(r["text"]), "index": n, "task_id": "t", "stage": "done", "error": None, "result": {"prediction_short": "AI"}} for n, r in enumerate(LONG)]
+    found, warnings = await sdk_check(store, resume_token(store, token))
+    sent = [a for a in asked if a[0] == "post"]
+    assert len(sent) == 1 and len(found) == 3 and warnings == []
+    assert sent[0][2]["headers"]["Idempotency-Key"] != pangram.submitted[0][1]  # or Pangram would hand back the lost job
+
+
+@pytest.mark.parametrize("status,said", [(401, "not accepted"), (402, "no credit left"), (429, "rate limiting")])
+async def test_a_refused_submission_says_why(store, monkeypatch, status, said):
+    connect(monkeypatch, get=lambda url: Answer(200, CREDIT), post=lambda url: Answer(status, "SECRET"))
+    with pytest.raises(ProviderError) as e:
+        await sdk_check(store, resume_token(store, None))
+    assert said in str(e.value) and "SECRET" not in str(e.value)
+
+
+async def test_reviews_pangram_could_not_read_are_counted(store, pangram):
+    pangram.outcome, pangram.unreadable = "partial", 1
+    _, found, warnings = await check(store, pangram)
+    assert len(found) == 2 and warnings == ["Pangram could not read 1 of the long reviews."]
+
+
+async def test_a_run_never_costs_more_than_the_estimate_for_the_same_job(api, world, pangram):
+    world.fail["litescrape.google.maps.reviews"] = 503  # the first look fails, so the job has no sample of its own
+    job = await api.ready(pick={"id": HOTEL})
+    world.fail.clear()
+    short = world.body
+    world.body = lambda i, stars: short(i, stars) + " word" * 60
+    options = {"sources": [{"source": "google", "id": HOTEL}], "per_site": 100, "use_pangram": True}
+    quote = (await api.post("/api/estimate", {"job": job["job_id"], "sample": {"pangram_units_per_review": 0.1, "long_share": 0.1}, **options})).json()
+    assert (await api.run(job, **options))["stage"] == "done"
+    spent = 0.04 * sum(len(items) for _, _, items in pangram.submitted)
+    assert 0 < spent <= next(p["max_usd"] for p in quote["providers"] if p["provider"] == "pangram")

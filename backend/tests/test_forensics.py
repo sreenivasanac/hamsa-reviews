@@ -120,3 +120,18 @@ def test_evidence_ignores_the_low_star_probe_but_reports_its_size():
     assert evidence_probe == evidence
     assert with_probe.pop("targeted_low_star_reviews_read") == 4 and numbers.pop("targeted_low_star_reviews_read") == 0
     assert with_probe == numbers
+
+
+def test_a_targeted_reviewers_history_changes_only_their_own_facts():
+    cafe = [{"place": "Cafe", "data_id": "0x1", "type": "Cafe", "stars": 4}]
+    recent, probe = [review(1)], [review(2, stars=1, days_ago=900, bucket="low_star")]
+    alone, summary = analyse(PLACE, recent, {"1000000001": cafe}, {})
+    mixed, mixed_summary = analyse(PLACE, recent + probe, {"1000000001": cafe, "1000000002": cafe}, {})
+    assert mixed_summary == summary and summary["histories_loaded"] == 1
+    assert mixed["google:1"] == alone["google:1"]
+    assert mixed["google:2"]["history_available"] and mixed["google:2"]["other_reviews_count"] == 1
+
+
+def test_a_ten_minute_count_is_unknown_outside_the_sampled_period():
+    facts, _ = analyse(PLACE, [review(1, days_ago=3), review(3, stars=1, days_ago=900, bucket="low_star")], {}, {})
+    assert facts["google:3"]["reviews_within_10min"] is None and facts["google:1"]["reviews_within_10min"] == 0

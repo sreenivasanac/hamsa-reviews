@@ -5,6 +5,8 @@ from hamsa_backend.errors import UserError
 from hamsa_backend.estimator import estimate, pangram_units
 from hamsa_backend.schemas import RunOptions
 
+from .fakes import HOTEL
+
 SAMPLE = {"pangram_units_per_review": 0.8, "long_share": 0.45, "images_per_review": 0.2}
 
 
@@ -78,3 +80,25 @@ async def test_with_a_job_it_uses_the_listing_counts(api):
     job = await api.ready(pick={"id": "ChIJhotelValencia01"})
     got = (await api.post("/api/estimate", {"job": job["job_id"], "per_site": 100})).json()
     assert got["reviews_per_source"] == {"google": 100, "yelp": 90, "tripadvisor": 45}
+
+
+def test_the_second_verdict_a_bad_answer_would_buy_is_in_the_price():
+    got = price()
+    line = got["providers"][1]
+    assert line["max_usd"] == pytest.approx(2 * line["usd"], abs=1e-4) and "once more" in line["note"]
+    assert got["max_total_usd"] == pytest.approx(got["total_usd"] + line["usd"], abs=2e-4)
+    assert price(use_pangram=True)["max_total_usd"] == pytest.approx(got["max_total_usd"] + 20, abs=2e-4)
+
+
+async def test_refocusing_a_stored_brief_has_its_own_price(api, world):
+    job = await api.ready(pick={"id": HOTEL})
+    done = await api.run(job, sources=[{"source": "google", "id": HOTEL}])
+    before = len(world.requests)
+    r = await api.post("/api/estimate", {"place_key": HOTEL, "visit_purpose": "a wedding", "verdict_provider": "claude"})
+    got = r.json()
+    assert r.status_code == 200 and [p["provider"] for p in got["providers"]] == ["claude"]
+    genuine = (await api.get(f"/api/result/{HOTEL}/reviews", verdict="genuine")).json()["total"]
+    assert got["reviews"] == genuine >= done["result"]["numbers"]["genuine_count"]
+    assert got["total_usd"] == pytest.approx(((8000 + genuine * 175) * 3 + 7000 * 15) / 1e6, abs=1e-4)
+    assert got["paid_by_server_usd"] == 0 and len(world.requests) == before
+    assert (await api.post("/api/estimate", {"place_key": "nowhere"})).status_code == 404

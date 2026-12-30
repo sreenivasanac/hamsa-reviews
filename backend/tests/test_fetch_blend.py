@@ -68,7 +68,7 @@ async def test_a_complete_read_is_reused_and_trimmed_to_the_price_shown(reader, 
     calls = len(world.calls)
     again = await reader.read(GOOGLE, 100)
     assert len(world.calls) == calls
-    assert buckets(again) == [80, 20]
+    assert buckets(again) == [80, 12]  # of the 20 lowest, eight are among the newest 80
 
 
 async def test_yelp_falls_back_with_a_warning(reader, world):
@@ -84,3 +84,75 @@ async def test_tripadvisor_and_trustpilot_have_no_low_star_slice(reader, world):
     assert buckets(ta) == [40, 0] and buckets(tp) == [200, 0]  # Trustpilot is held to 200
     assert not ta["blend_applied"] and not tp["blend_applied"] and ta["warnings"] == tp["warnings"] == []
     assert max(int(c["num"]) for c in world.used("litescrape.tripadvisor.business.reviews")) == 20
+
+
+def change_google_pages(world, change):
+    """Pass every Google review page through `change(parameters, page)`."""
+    page = world.t_litescrape_google_maps_reviews
+    world.t_litescrape_google_maps_reviews = lambda p: change(p, page(p))
+
+
+def labelled(got):
+    return [(r["id"], r["fetch_bucket"]) for r in got["reviews"]]
+
+
+@pytest.mark.parametrize("total", [400, 1200])
+async def test_a_warm_read_gives_the_same_blend_as_a_cold_one(reader, world, total):
+    world.google_total = total
+    cold = await reader.read(GOOGLE, 100)
+    longer = await reader.read(GOOGLE, 500)
+    calls = len(world.calls)
+    assert labelled(await reader.read(GOOGLE, 100)) == labelled(cold)
+    assert labelled(await reader.read(GOOGLE, 500)) == labelled(longer) and len(world.calls) == calls
+
+
+async def test_an_empty_page_before_the_window_is_full_is_not_the_end_of_the_listing(reader, world):
+    world.google_total = 1200
+    change_google_pages(world, lambda p, r: {**r, "reviews": [], "pagination": {}} if p.get("next_page_token") == "360" and p["sort_by"] == "newestFirst" else r)
+    got = await reader.read(GOOGLE, 500)
+    assert buckets(got)[0] == 360 and buckets(got)[1] > 0
+    assert not got["complete"] and not got["exhausted"] and "partway; 360" in got["warnings"][0]
+    assert reader.store.cache_get(f"reviews:google:{HOTEL}") is None
+
+
+async def test_a_last_page_that_fills_the_window_does_not_cancel_the_low_star_slice(reader, world):
+    world.google_total = 1200
+    change_google_pages(world, lambda p, r: {**r, "pagination": {}} if p.get("next_page_token") == "380" else r)
+    got = await reader.read(GOOGLE, 500)
+    assert buckets(got)[0] == 400 and buckets(got)[1] > 0
+
+
+@pytest.mark.parametrize("how", ["empty", "error"])
+async def test_a_low_star_read_cut_short_says_how_much_was_kept(reader, world, how):
+    world.google_total = 1200
+    if how == "empty":
+        change_google_pages(world, lambda p, r: {**r, "reviews": []} if p["sort_by"] == "ratingLow" and "next_page_token" in p else r)
+    else:
+        world.fail[REVIEWS] = lambda p: 502 if p["sort_by"] == "ratingLow" and "next_page_token" in p else None
+    got = await reader.read(GOOGLE, 750)
+    recent, low = buckets(got)
+    assert (recent, low) == (600, 40)
+    assert len(got["warnings"]) == 1 and "40 more of them" in got["warnings"][0] and "newest reviews only" not in got["warnings"][0]
+    assert not got["complete"] and reader.store.cache_get(f"reviews:google:{HOTEL}") is None
+
+
+async def test_the_cap_holds_when_the_site_does_not_say_how_many_reviews_there_are(reader, world):
+    world.google_total = 1200
+    change_google_pages(world, lambda p, r: {**r, "place_info": {k: v for k, v in r["place_info"].items() if k != "reviews"}})
+    got = await reader.read(GOOGLE, 100)
+    assert buckets(got)[0] == 80 and 0 < buckets(got)[1] <= 20
+
+
+@pytest.mark.parametrize("read", ["read", "probe"])
+async def test_a_page_without_one_usable_review_is_a_failure(reader, world, read):
+    change_google_pages(world, lambda p, r: {"place_info": {"reviews": 1}, "reviews": [{"review_id": "1", "snippet": "lost rating"}]})
+    with pytest.raises(SourceFetchError) as e:
+        await getattr(reader, read)(GOOGLE, 100)
+    assert "could not be read" in str(e.value)
+
+
+async def test_a_site_that_repeats_a_page_does_not_loop(reader, world):
+    first = world.t_litescrape_google_maps_reviews({"place_id": HOTEL, "sort_by": "newestFirst", "num": "100"})
+    change_google_pages(world, lambda p, r: first)
+    got = await reader.read(GOOGLE, 200)
+    assert not got["complete"] and len([p for p in world.used(REVIEWS) if p["sort_by"] == "newestFirst"]) == 2

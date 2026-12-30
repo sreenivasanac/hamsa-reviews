@@ -79,7 +79,7 @@ def test_directory_filters_sorting_and_pages(store):
 def test_review_filters(store):
     rows = [scored(review(1, stars=5, days_ago=1), "genuine_detailed", 0.9), scored(review(2, stars=1, days_ago=2, bucket="low_star", text="Broken lift"), "genuine_brief", 0.5),
             scored(review(3, stars=5, days_ago=3, source="yelp", photos=[{"photo_id": "x"}]), "generic", 0.1)]
-    store.save_run("P", rows, None)
+    store.save_run("P", rows, result())
 
     def ids(**f):
         return [r["id"] for r in store.list_reviews("P", **f)["results"]]
@@ -96,3 +96,13 @@ def test_old_cache_entries_are_not_served(store):
     store.cache_put("k", [1])
     assert store.cache_get("k") == [1]
     assert store.cache_get("k", max_age=-1) is None
+
+
+def test_old_private_runs_go_but_the_latest_of_a_place_stays(store, monkeypatch):
+    run = {"place": {}, "sources": [], "reddit": []}
+    now = time.time()
+    for name, place, age in (("a1", "A", 9e4), ("a2", "A", 8e4), ("b1", "B", 9e4), ("a3", "A", 60), ("c1", "C", 0)):
+        monkeypatch.setattr("hamsa_backend.db.time.time", lambda age=age: now - age)
+        store.save_focused_run(name, place, [scored(review(1))], run)
+    assert [bool(store.place_reviews(p, j)) for p, j in (("A", "a1"), ("A", "a2"), ("B", "b1"), ("A", "a3"), ("C", "c1"))] == [False, False, True, True, True]
+    assert store.evidence_run("A")["run_id"] == "a3" and store.evidence_run("A", "a1") is None

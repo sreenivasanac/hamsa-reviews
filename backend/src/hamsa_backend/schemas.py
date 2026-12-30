@@ -58,9 +58,12 @@ class Sample(Request):
 
 
 class EstimateRequest(RunOptions):
+    """The price of a run, or with `place_key` of asking a stored brief again for one purpose (`job`: a private run's own evidence)."""
+
     job: str | None = Field(None, max_length=32)
+    place_key: str | None = Field(None, max_length=250)
     sources: list[SourceChoice] = Field(default_factory=list, max_length=4)
-    sample: Sample | None = None
+    sample: Sample | None = Field(None, description="Only for a price without a job; a job uses what the server read itself")
 
 
 class Keys(Request):
@@ -87,6 +90,7 @@ class AnalyzeRequest(RunOptions):
 
 
 class RefocusRequest(Request):
+    job: str | None = Field(None, max_length=32, description="The visitor's own private run, to read its evidence")
     visit_purpose: Purpose
     verdict_provider: VerdictProvider = "grok"
     verdict_model: str | None = Field(None, max_length=60)

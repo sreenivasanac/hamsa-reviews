@@ -1,6 +1,6 @@
 import pytest
 
-from hamsa_backend.sources import extra_sites, norm_trustpilot, norm_yelp_fallback
+from hamsa_backend.sources import extra_sites, norm_trustpilot, norm_yelp, norm_yelp_fallback
 
 from .fakes import GLASS, HOTEL, YELP_ID
 
@@ -85,3 +85,19 @@ async def test_one_dead_site_is_a_warning_and_all_dead_is_an_error(api, world):
     world.fail["litescrape.google.maps.reviews"] = world.fail["crawl4ai.trustpilot.business.reviews"] = 502
     done = await api.run(job)
     assert done["stage"] == "error" and "None of the review sites answered" in done["error"]
+
+
+@pytest.mark.parametrize("site,endpoint", [("yelp", "t_litescrape_yelp_business_search"), ("tripadvisor", "t_litescrape_tripadvisor_search_general")])
+async def test_an_unusable_search_page_is_not_a_missing_business(api, world, site, endpoint):
+    setattr(world, endpoint, lambda p: {})
+    assert (await api.ready(pick={"id": HOTEL}))["unsearched"] == [site]
+    setattr(world, endpoint, lambda p: {"organic_results": [], "search_results": []})
+    job = await api.ready(pick={"id": HOTEL})
+    assert job["unsearched"] == [] and site not in {e["source"] for e in job["sources"]}
+
+
+def test_yelps_other_field_names_are_read():
+    r = norm_yelp({"id": "1", "rating": 4, "date": "2026-12-01", "responses": [{"text": "Please call", "date": "2026-10-23T01:00:00"}], "images": ["https://s3-media0.fl.yelpcdn.com/a.jpg"]})
+    assert (r["owner_reply"], r["photos"]) == ({"text": "Please call", "date": "2026-10-23"}, ["https://s3-media0.fl.yelpcdn.com/a.jpg"])
+    f = norm_yelp_fallback({"id": "2", "rating": 4, "date": "2026-12-01", "text": "x", "images": ["https://s3-media0.fl.yelpcdn.com/b.jpg"]})
+    assert (f["id"], f["photos"]) == ("yelp:2", ["https://s3-media0.fl.yelpcdn.com/b.jpg"])

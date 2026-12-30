@@ -5,8 +5,9 @@ from hamsa_backend.errors import ProviderError, UserError
 from hamsa_backend.forensics import build_evidence
 from hamsa_backend.verdict import build_prompt, extract_json_object, synthesize
 
-from .fakes import HOTEL, shown_reviews
+from .fakes import GLASS, HOTEL, shown_reviews
 from .helpers import NOW, review, scored
+from .test_inputs import TRIPADVISOR
 
 PLACE = {"name": "Hotel Valencia", "category": "Hotel", "address": "355 Santana Row", "city": "San Jose"}
 LISTINGS = {"google": {"rating": 4.6, "reviews": 500}}
@@ -82,7 +83,7 @@ async def test_photos_come_from_genuine_reviews_only(world):
 
 async def test_the_noise_note_counts_the_newest_sample(world):
     brief, _ = await write(world)
-    assert brief.noise_removed_note == "3.7★ calibrated (4.6★ listed · 2 generic/solicited reviews filtered)"
+    assert brief.noise_removed_note == "3.7★ calibrated (4.6★ listed · 2 reviews filtered out)"
 
 
 @pytest.mark.parametrize("text", ['{"a": 1}', '```json\n{"a": 1}\n```', 'Here it is:\n{"a": 1}\nHope it helps {x}'])
@@ -97,6 +98,37 @@ async def test_an_unusable_answer_is_asked_for_once_more_and_said(world):
     world.raw_verdicts = ["{}", '{"summary": 1}']
     with pytest.raises(ProviderError):
         await write(world)
+
+
+def asked(*ids):
+    return [{"question": f"q{n}", "why": "w", "supporting_review_ids": [i]} for n, i in enumerate(ids)]
+
+
+async def test_too_few_grounded_questions_are_asked_for_once_more(world):
+    world.brief = {"questions_to_ask": asked("r2", "r99", "r98")}
+    short = world.write(build_prompt(PLACE, *build_evidence(REVIEWS, LISTINGS, {}, NOW), REVIEWS, [], None)[0])
+    world.brief = {}
+    world.raw_verdicts = [short]
+    brief, warnings = await write(world)
+    assert len(brief.questions_to_ask) == 3 and len(world.verdict_requests) == 2
+    assert "questions" in world.verdict_requests[1][3]["messages"][0]["content"].rpartition("\n")[2]
+    assert len(warnings) == 1 and "asked twice" in warnings[0]
+
+
+@pytest.mark.parametrize("second", ["not JSON", None])
+async def test_a_brief_still_short_of_questions_blames_the_model_and_is_kept(world, second):
+    world.brief = {"questions_to_ask": asked("r2", "r99")}
+    if second:
+        world.raw_verdicts = [world.write('{"id": "r2", "stars": 1}'), second]
+    brief, warnings = await write(world)
+    assert len(brief.questions_to_ask) == 1 and len(world.verdict_requests) == 2
+    assert "Grok gave 1" in warnings[-1] and "support fewer" not in " ".join(warnings)
+
+
+async def test_thin_evidence_is_not_paid_for_twice(world):
+    world.brief = {"questions_to_ask": [], "verdict_tier": "not_enough_evidence"}
+    brief, warnings = await write(world)
+    assert brief.questions_to_ask == [] and len(world.verdict_requests) == 1 and len(warnings) == 1
 
 
 async def test_no_genuine_reviews_means_no_paid_call(world):
@@ -140,12 +172,44 @@ async def test_a_purpose_run_is_private_and_can_be_refocused(api, world):
     assert r.status_code == 200 and r.json()["focused_brief"]["listed_rating"] == 4.6
 
 
-async def test_a_purpose_run_leaves_an_existing_brief_whole(api, app):
+async def test_a_purpose_run_leaves_an_existing_brief_whole(api, app, world):
     first = await api.run(await api.ready(pick={"id": HOTEL}))
-    before = {r["id"] for r in app.state.store.place_reviews(HOTEL)}
-    await api.run(await api.ready(pick={"id": HOTEL}), visit_purpose="a wedding", sources=[{"source": "google", "id": HOTEL}])
+    before = app.state.store.place_reviews(HOTEL)
+    job = await api.ready(pick={"id": HOTEL})
+    focused = await api.run(job, visit_purpose="a wedding", per_site=200, sources=[{"source": "google", "id": HOTEL}])
     assert (await api.get(f"/api/result/{HOTEL}")).json() == first["result"]
-    assert before <= {r["id"] for r in app.state.store.place_reviews(HOTEL)}  # the ids the brief cites still open
+    assert app.state.store.place_reviews(HOTEL) == before
+
+    # the focused run's own evidence opens with its job, and is what a refocus of it reads
+    mine = (await api.get(f"/api/result/{HOTEL}/reviews", job=job["job_id"], fetch_bucket="recent")).json()
+    assert mine["total"] == 160 and {r["source"] for r in mine["results"]} == {"google"}
+    cited = focused["focused_brief"]["problems_to_watch"][0]["supporting_review_ids"]
+    assert set(cited) <= {r["id"] for r in app.state.store.place_reviews(HOTEL, job["job_id"])}
+    for body, count in (({}, first["result"]["numbers"]["reviews_total"]), ({"job": job["job_id"]}, 160)):
+        await api.post(f"/api/result/{HOTEL}/refocus", {"visit_purpose": "a work trip", "keys": {"grok": "k"}, **body})
+        assert f'"reviews_total": {count},' in world.verdict_requests[-1][3]["messages"][0]["content"]
+
+
+async def test_a_job_opens_evidence_of_its_own_place_only(api):
+    job = await api.ready(pick={"id": HOTEL})
+    await api.run(job, visit_purpose="a wedding")
+    await api.run(await api.ready(pick={"id": GLASS}))
+    assert (await api.get(f"/api/result/{GLASS}/reviews", job=job["job_id"])).status_code == 404
+    assert (await api.get(f"/api/result/{HOTEL}/reviews", job="unknown")).status_code == 404
+    r = await api.post(f"/api/result/{GLASS}/refocus", {"visit_purpose": "a wedding", "job": job["job_id"], "keys": {"grok": "k"}})
+    assert r.status_code == 404
+
+
+async def test_refocusing_a_private_run_uses_the_sources_and_reddit_it_read(api, world, tmp_path):
+    job = await api.ready(q=TRIPADVISOR)  # its Google listing is only offered, and the visitor chooses it
+    chosen = [{"source": "google", "id": HOTEL}, {"source": "tripadvisor", "id": "225"}]
+    done = await api.run(job, visit_purpose="SENTINEL-purpose", sources=chosen)
+    r = (await api.post(f"/api/result/{HOTEL}/refocus", {"visit_purpose": "a work trip", "keys": {"grok": "k"}})).json()
+    assert r["focused_brief"]["listed_rating"] == done["focused_brief"]["listed_rating"] == 4.6
+    prompts = [v[3]["messages"][0]["content"] for v in world.verdict_requests]
+    first, second = (next(line for line in p.splitlines() if line.startswith("COMMUNITY:")) for p in prompts)
+    assert first == second and "elevator out" in first
+    assert not any(b"SENTINEL-purpose" in f.read_bytes() for f in tmp_path.rglob("*") if f.is_file())
 
 
 async def test_refocus_without_a_brief_is_not_found(api):

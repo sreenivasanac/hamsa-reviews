@@ -99,7 +99,10 @@ def analyse(place: dict[str, Any], reviews: list[Review], histories: Histories, 
     """({review id: facts for the judging model}, business-level summary)."""
     recent = recent_only(reviews)
     others = other_places(place, histories)
-    shared = _shared_places(others)
+    # A reviewer looked up only for a targeted low-star review informs that review, never the business-level picture
+    recent_ids = {str(r["author"].get("id") or "") for r in recent if r["source"] == "google"}
+    recent_others = {cid: rows for cid, rows in others.items() if cid in recent_ids}
+    shared = _shared_places(recent_others)
     shared_names = sorted(({"place": name, "shared_reviewers": len(ids)} for name, ids in shared.values()), key=lambda x: (-x["shared_reviewers"], x["place"]))
 
     sources = {}
@@ -117,7 +120,7 @@ def analyse(place: dict[str, Any], reviews: list[Review], histories: Histories, 
     for r in reviews:
         s, d, t = r["source"], day(r), timestamp(r.get("time"))
         base = sources.get(s) or _source_baseline([], s, (listings.get(s) or {}).get("reviews"))
-        # Weekly and daily counts are only known inside the period the newest-first sample covers
+        # Counts of nearby reviews are only known inside the period the newest-first sample covers
         covered = bool(d and base["sample_from"] and d.isoformat() >= base["sample_from"])
         week_count = weeks[s][week(d)] if covered else None
         cid = str(r["author"].get("id") or "")
@@ -128,7 +131,7 @@ def analyse(place: dict[str, Any], reviews: list[Review], histories: Histories, 
             "typical_week_count": base["typical_week_count"],
             "week_burst_ratio": round(week_count / base["typical_week_count"], 2) if week_count is not None and base["typical_week_count"] else None,
             "same_day_count": days[s][d] if covered else None,
-            "reviews_within_10min": None if t is None else sum(1 for rid, other in moments.get(s, []) if rid != r["id"] and abs(other - t) <= 600),
+            "reviews_within_10min": None if t is None or not covered else sum(1 for rid, other in moments[s] if rid != r["id"] and abs(other - t) <= 600),
             "volume_scope": base["volume_scope"],
             "expected_reviews_per_day": base["expected_reviews_per_day"],
             "word_count": len((r.get("text") or "").split()),
@@ -157,7 +160,7 @@ def analyse(place: dict[str, Any], reviews: list[Review], histories: Histories, 
         "batch_10min_reviews": sum(1 for r in recent if facts[r["id"]]["reviews_within_10min"]),
         "account_depth_avg_stars": {label: {"n": len(depth[label]), "avg": mean(depth[label])} for label, _, _ in DEPTHS},
         "star_gap_1rev_minus_21plus": round(first - deep, 2) if first is not None and deep is not None else None,
-        "histories_loaded": len(others),
+        "histories_loaded": len(recent_others),
         "co_reviewed_businesses": shared_names[:8],
     }
     return facts, summary

@@ -45,6 +45,8 @@ How to write the brief:
 - Plain, short sentences. State only what reviewers reported.
 """
 PURPOSE = "The visitor's purpose is: {purpose}. Put what matters for that purpose first and leave out what does not concern it; say so if the reviews hold little about it.\n"
+MORE_QUESTIONS = ("\nYour previous answer had fewer than {least} questions_to_ask that cite review ids you were given. Return the whole JSON object again "
+                  "with {least} to {most} questions, each citing at least one real review id. Never invent an id.")
 REPAIR = "\nYour previous answer could not be used: it was not one JSON object in the schema above. Return only that JSON object."
 
 
@@ -120,30 +122,47 @@ async def ask(client: httpx.AsyncClient, provider: str, model: str, key: str, pr
 async def synthesize(client: httpx.AsyncClient, provider: str, model: str, key: str, *, place: Json, numbers: Json, evidence: Json,
                      reviews: list[Json], reddit: list[Json], purpose: str | None = None, retry_base: float = 1.0,
                      now: datetime | None = None) -> tuple[DecisionBrief, list[str]]:
-    """(brief, warnings). An unusable answer is asked for once more, and the visitor is told, because it costs them."""
+    """(brief, warnings). An unusable answer, or one without enough grounded questions, is asked for once more (the price
+    shown before the run includes that), and the visitor is told. A usable first answer is never thrown away."""
     if not any(map(is_genuine, reviews)):
         raise UserError("None of the reviews read could be confirmed as genuine, so there is nothing to base a brief on.", 422)
     prompt, by_alias, photos = build_prompt(place, numbers, evidence, reviews, reddit, purpose)
+    label, urls = c.PROVIDER_LABELS[provider], {p["url"] for p in reddit if p.get("url")}
     warnings: list[str] = []
-    for attempt in ("", REPAIR):
+    best: Json | None = None
+    correction = ""
+    for attempt in range(c.VERDICT_ATTEMPTS):
         try:
-            draft = BriefDraft.model_validate(extract_json_object(await ask(client, provider, model, key, prompt + attempt, retry_base)))
-            break
-        except (ValueError, KeyError, IndexError, TypeError, AttributeError):  # ValidationError is a ValueError
-            if attempt:
-                raise ProviderError(f"{c.PROVIDER_LABELS[provider]} did not return a usable brief. Try again or choose another model.") from None
-            warnings.append(f"{c.PROVIDER_LABELS[provider]}'s first answer was unusable, so it was asked twice; the brief cost about double the estimate.")
-    brief, notes = ground(draft, by_alias, photos, {p["url"] for p in reddit if p.get("url")}, now or datetime.now(UTC))
-    return DecisionBrief(**brief, listed_rating=numbers["listed_rating"], noise_removed_note=noise_note(draft.calibrated_rating, numbers),
-                         visit_purpose=purpose, is_public_brief=purpose is None, verdict_provider=provider, verdict_model=model), warnings + notes
+            draft = BriefDraft.model_validate(extract_json_object(await ask(client, provider, model, key, prompt + correction, retry_base)))
+        except (ProviderError, ValueError, KeyError, IndexError, TypeError, AttributeError) as e:  # ValidationError is a ValueError
+            if best:
+                break
+            if isinstance(e, ProviderError):
+                raise
+            correction, problem = REPAIR, "was unusable"
+        else:
+            found = ground(draft, by_alias, photos, urls, now or datetime.now(UTC))
+            if best is None or len(found["questions_to_ask"]) > len(best["questions_to_ask"]):
+                best = found
+            if len(best["questions_to_ask"]) >= c.MIN_QUESTIONS or draft.verdict_tier == "not_enough_evidence":
+                break
+            correction, problem = MORE_QUESTIONS.format(least=c.MIN_QUESTIONS, most=c.MAX_QUESTIONS), "had too few questions backed by reviews"
+        if attempt == 0:
+            warnings.append(f"{label}'s first answer {problem}, so it was asked twice; the brief cost about double the estimate.")
+    if best is None:
+        raise ProviderError(f"{label} did not return a usable brief. Try again or choose another model.")
+    if (n := len(best["questions_to_ask"])) < c.MIN_QUESTIONS:
+        warnings.append(f"{label} gave {n or 'no'} question{'' if n == 1 else 's'} to ask that genuine reviews back up; a brief normally has {c.MIN_QUESTIONS} to {c.MAX_QUESTIONS}.")
+    return DecisionBrief(**best, listed_rating=numbers["listed_rating"], noise_removed_note=noise_note(best["calibrated_rating"], numbers),
+                         visit_purpose=purpose, is_public_brief=purpose is None, verdict_provider=provider, verdict_model=model), warnings
 
 
 def noise_note(calibrated: float, numbers: Json) -> str:
     listed = f"{numbers['listed_rating']:.1f}★ listed · " if numbers["listed_rating"] else ""
-    return f"{calibrated:.1f}★ calibrated ({listed}{numbers['noise_filtered_count']} generic/solicited reviews filtered)"
+    return f"{calibrated:.1f}★ calibrated ({listed}{numbers['noise_filtered_count']} reviews filtered out)"
 
 
-def ground(draft: BriefDraft, by_alias: dict[str, Json], photos: dict[str, PhotoRef], reddit_urls: set[str], now: datetime) -> tuple[Json, list[str]]:
+def ground(draft: BriefDraft, by_alias: dict[str, Json], photos: dict[str, PhotoRef], reddit_urls: set[str], now: datetime) -> Json:
     """The draft with short ids replaced by real ones, and everything without real support removed."""
     by_id = {r["id"]: r for r in by_alias.values()}
 
@@ -167,7 +186,6 @@ def ground(draft: BriefDraft, by_alias: dict[str, Json], photos: dict[str, Photo
     questions = supported(draft.questions_to_ask)[:c.MAX_QUESTIONS]
     chosen = [photos[i] for i in dict.fromkeys(draft.genuine_photo_strip) if i in photos]
     spare = sorted((p for p in photos.values() if p not in chosen), key=lambda p: -by_id[p.review_id]["scores"]["weight"])
-    notes = [] if len(questions) >= c.MIN_QUESTIONS else ["The genuine reviews support fewer than three questions to ask."]
     return {
         **draft.model_dump(exclude={"problems_to_watch", "questions_to_ask", "hidden_caveats_in_positive_reviews", "strengths", "genuine_photo_strip"}),
         "calibrated_rating": round(draft.calibrated_rating, 1),
@@ -176,4 +194,4 @@ def ground(draft: BriefDraft, by_alias: dict[str, Json], photos: dict[str, Photo
         "hidden_caveats_in_positive_reviews": supported(draft.hidden_caveats_in_positive_reviews, lambda r: r["stars"] >= 4),
         "strengths": supported(draft.strengths),
         "genuine_photo_strip": (chosen + spare)[:c.PHOTO_STRIP_MAX],
-    }, notes
+    }

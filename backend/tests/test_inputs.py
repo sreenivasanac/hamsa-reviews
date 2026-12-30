@@ -98,3 +98,40 @@ async def test_a_google_failure_is_an_error_not_an_empty_business(api, world):
     world.places_status = 500
     r = await api.post("/api/place", {"q": HOTEL})
     assert r.status_code == 502 and "again" in r.json()["error"]
+
+
+@pytest.mark.parametrize("text", ["safelite.com", "www.safelite.com", "https://www.trustpilot.com/review/safelite.com"])
+async def test_a_company_domain_is_found_under_either_spelling(api, text):
+    job = await api.ready(q=text)
+    pasted = job["sources"][0]
+    assert (pasted["id"], pasted["reviews"], pasted["link"]) == ("www.safelite.com", 5313, "https://www.trustpilot.com/review/www.safelite.com")
+
+
+@pytest.mark.parametrize("ident", ["https://maps.app.goo.gl/AbC123", f"https://www.google.com/maps/search/?api=1&query=x&query_place_id={HOTEL}", "safelite.com", YELP_ID, "x"])
+async def test_only_a_google_id_can_be_picked(api, world, ident):
+    r = await api.post("/api/place", {"pick": {"id": ident}})
+    assert r.status_code == 400 and "Pick a business" in r.json()["error"] and world.requests == []
+
+
+async def test_a_pick_keeps_what_the_fallback_search_knew(api, world):
+    world.places_status = 500
+    hit = (await api.get("/api/suggest", q="Safelite")).json()["results"][0]
+    for pick in (hit, {"id": GLASS}):
+        job = await api.ready(pick=pick)
+        assert (job["place"]["name"], job["place"]["phone"], job["place"]["website"]) == ("Safelite AutoGlass", "(408) 555-0199", "https://www.safelite.com/")
+        assert "trustpilot" in {e["source"] for e in job["sources"]}
+
+
+async def test_a_bare_pick_is_described_by_its_reviews_page_when_places_is_down(api, world):
+    world.places_status = 500
+    job = await api.ready(pick={"id": GLASS})
+    assert (job["place"]["name"], job["place"]["city"], job["place"]["category"]) == ("Safelite AutoGlass", "San Jose", "Glass repair service")
+
+
+async def test_an_unusable_search_answer_is_an_error_and_not_remembered(api, world):
+    world.places_status = 500
+    real = world.t_crawl4ai_google_serp_maps
+    world.t_crawl4ai_google_serp_maps = lambda p: {}
+    assert (await api.get("/api/suggest", q="Safelite")).status_code == 502
+    world.t_crawl4ai_google_serp_maps = real
+    assert (await api.get("/api/suggest", q="Safelite")).json()["results"]

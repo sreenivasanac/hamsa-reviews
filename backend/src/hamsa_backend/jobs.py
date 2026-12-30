@@ -19,7 +19,7 @@ from .estimator import estimate, estimate_refocus, sample_of, site_cap, verdict_
 from .forensics import analyse, build_evidence, is_genuine
 from .inputs import DATA_ID, PLACE_ID, Finder, follow_google_link, parse_pasted, place_key, with_google
 from .net import HttpFailure, request_json
-from .pangram_client import PangramCheck, balance, resume_token
+from .pangram_client import PangramCheck, balance, open_check, resume_token
 from .photos import PhotoCache
 from .schemas import AnalyzeRequest, EstimateRequest, Keys, PlaceRequest, RefocusRequest, RunOptions
 from .sources import Reader, Upstream
@@ -39,6 +39,7 @@ class Live:
     def __init__(self, row: Json) -> None:
         self.row = row
         self.focused_brief: Json | None = None
+        self.focused_report: Json | None = None  # what the Evidence tab shows beside that brief
         self.pangram_resume_token: str | None = None
         self.listeners: set[asyncio.Queue[Event]] = set()
 
@@ -100,6 +101,9 @@ class JobManager:
 
     # --- bookkeeping ------------------------------------------------------------
     def get(self, job_id: str) -> Live:
+        live = self.jobs.get(job_id)
+        if live and live.row["stage"] != "working" and live.row["created_at"] < time.time() - c.JOB_TTL_SECONDS:
+            del self.jobs[job_id]  # its link was promised to stop working; the stored row has run out as well
         if job_id not in self.jobs:
             row = self.store.get_job(job_id)
             if not row:
@@ -113,11 +117,15 @@ class JobManager:
             **{k: live.row[k] for k in PUBLIC_FIELDS},
             "result": self.store.get_result(live.row["place_key"]) if done else None,
             "focused_brief": live.focused_brief,
+            "focused_report": live.focused_report,
             "pangram_resume_token": live.pangram_resume_token,
+            "pangram_open": open_check(self.store, live.pangram_resume_token),
         }
 
     def _update(self, live: Live, event: str, **changes: Any) -> None:
-        """A change of stage or step: stored first, then announced."""
+        """A change of stage or step: stored first, then announced. The hours a run can be opened for start when it ends."""
+        if changes.get("stage") in TERMINAL:
+            changes["created_at"] = time.time()
         live.row.update(changes)
         self.store.save_job(live.row)
         live.publish(event, self.snapshot(live) if event != "progress" else {k: live.row[k] for k in ("stage", "label", "done", "total")})
@@ -273,7 +281,7 @@ class JobManager:
 
         google = next((e for e in entries if e["source"] == "google"), None)
         ident = live.row["ident"]
-        live.focused_brief = None
+        live.focused_brief = live.focused_report = None
         live.pangram_resume_token = resume_token(self.store, request.pangram_resume_token) if pangram else None
         judge = System1(self.client, request.system1_provider, judge_key, tier=request.gemini_tier, with_photos=request.photo_pixel_check, retry_base=base)
         self._update(
@@ -328,20 +336,23 @@ class JobManager:
         numbers, evidence = build_evidence(reviews, listings, summary, now)
         provider, model, verdict_key = writer
         brief, notes = await synthesize(self.client, provider, model, verdict_key, place=place, numbers=numbers, evidence=evidence, reviews=reviews,
-                                        reddit=reddit, purpose=options.visit_purpose, retry_base=self.settings.retry_base_seconds, now=now)
+                                        reddit=reddit or [], purpose=options.visit_purpose, retry_base=self.settings.retry_base_seconds, now=now)
         for note in notes:
             live.warn(note)
         sources = [{"source": e["source"], "id": e["id"], "link": e.get("link"), **listings[e["source"]], "reviews_read": len(reads[e["source"]]["reviews"]),
                     "blend_applied": reads[e["source"]]["blend_applied"]} for e in entries if e["source"] in reads]
+        # everything read, the targeted low-star sample included: the same reviews the Evidence list shows
+        numbers |= {"judge_model": judge.model, "read_total": len(reviews),
+                    "filtered_total": sum(r["verdict"] not in (*c.GENUINE_VERDICTS, c.UNSCORED) for r in reviews)}
         if not brief.is_public_brief:  # narrowed to a purpose, or incomplete: the requester's own, never the shared brief
             if not options.visit_purpose:
-                live.warn("This brief is incomplete, so it is shown to you only and was not published. Run again for a complete one.")
+                live.warn("This brief is incomplete, so it was not published. Run again for a complete one.")
             live.focused_brief = brief.model_dump()
+            live.focused_report = {"sources": sources, "numbers": numbers, "evidence": evidence, "reddit": reddit}
             self.store.save_focused_run(row["job_id"], key, reviews, {"place": place, "sources": sources, "reddit": reddit})
         else:
             listed = numbers["listed_rating"]
             numbers["inflation_gap"] = round(listed - brief.calibrated_rating, 2) if listed else None
-            numbers["judge_model"] = judge.model
             result = {"place": place, "sources": sources, "brief": brief.model_dump(), "numbers": numbers, "evidence": evidence, "reddit": reddit,
                       "warnings": row["warnings"], "generated_at": now.isoformat(timespec="seconds")}
             self.store.save_run(key, reviews, result)
@@ -384,13 +395,14 @@ class JobManager:
         found = [self.photos.open(p["photo_id"]) for p in r["photos"] if p["photo_id"]]
         return [(path.read_bytes(), mime) for path, mime in filter(None, found) if mime in c.JUDGE_IMAGE_MIME][:c.IMAGES_PER_REVIEW]
 
-    async def _reddit(self, live: Live, place: Json, judge: System1) -> list[Json]:
-        """Reddit posts the decision model says are about this business: judged on the title, then again on the full text."""
+    async def _reddit(self, live: Live, place: Json, judge: System1) -> list[Json] | None:
+        """Reddit posts the decision model says are about this business: judged on the title, then again on the full text. None when the
+        search failed, which is not the same as finding nothing."""
         try:
             posts = await self.reader.search_reddit(place)
         except (SourceFetchError, DailyCapExceeded):
             live.warn("Reddit could not be searched for this brief.")
-            return []
+            return None
 
         async def relevant(items: list[Json]) -> list[Json]:
             scores = await judge.relevance(place, items)
@@ -413,5 +425,5 @@ class JobManager:
         numbers, evidence = build_evidence(reviews, listings, {}, datetime.now(UTC))
         brief, warnings = await synthesize(
             self.client, request.verdict_provider, model, verdict_key, place=run["place"], numbers=numbers, evidence=evidence, reviews=reviews,
-            reddit=run["reddit"], purpose=request.visit_purpose, retry_base=self.settings.retry_base_seconds)
+            reddit=run["reddit"] or [], purpose=request.visit_purpose, retry_base=self.settings.retry_base_seconds)
         return {"place_key": key, "focused_brief": brief.model_dump(), "warnings": warnings}

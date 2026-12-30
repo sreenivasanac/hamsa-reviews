@@ -4,6 +4,7 @@ The parameter names, enums and limits are copied from the provider catalogs (tre
 breaks one gets the HTTP 400 the real service gives and is recorded in `violations`, which the fixtures assert is empty.
 Any host that is not listed here is refused, so no test can reach the network.
 """
+import asyncio
 import json
 import re
 import struct
@@ -93,6 +94,7 @@ class World:
         self.brief = {}  # overrides for what the verdict model answers
         self.raw_verdicts = []  # exact answers to give first, before the generated one
         self.verdict_requests = []
+        self.verdict_asked = asyncio.Event()  # set by the first of them
         self.gate = None  # an asyncio.Event the verdict call waits for
 
     def transport(self):
@@ -260,6 +262,7 @@ class World:
         if path.endswith(("/systemone", "/decisions")):
             return self.decide(host, body)
         self.verdict_requests.append((host, path, dict(request.headers), body))
+        self.verdict_asked.set()
         if self.gate:
             await self.gate.wait()
         if failure := self.fail.get(host):

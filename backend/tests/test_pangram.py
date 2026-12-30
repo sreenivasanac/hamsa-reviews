@@ -315,3 +315,15 @@ async def test_the_judge_reads_the_whole_check_and_its_caveat(api, world, pangra
     seen = next(s["ai_text_detector"] for s in asked if "ai_text_detector" in s)
     assert (seen["headline"], seen["window_confidences"], seen["word_count"], seen["fraction_ai_assisted"]) == ("Possibly AI-Assisted", ["Medium"], 65, 0.6)
     assert "less certain" in seen["short_text_caveat"] and "secret window text" not in json.dumps(asked)
+
+
+async def test_a_run_says_whether_its_pangram_check_can_still_be_collected(api, pangram, monkeypatch):
+    """The visitor's next run skips the credit check only for a check that is already paid."""
+    monkeypatch.setattr("hamsa_backend.pangram_client.c.PANGRAM_MIN_WORDS", 5)
+    pangram.outcome = "running"
+    pangram.on_poll = lambda _: (_ for _ in ()).throw(ValueError("Error returned by API: [500] later"))
+    slow = await api.run(await api.ready(pick={"id": HOTEL}), use_pangram=True)
+    assert slow["stage"] == "done" and slow["pangram_resume_token"] and slow["pangram_open"] is True
+    pangram.outcome, pangram.on_poll = "succeeded", None
+    again = await api.run(await api.ready(pick={"id": HOTEL}), use_pangram=True, pangram_resume_token=slow["pangram_resume_token"])
+    assert again["pangram_open"] is False and len(pangram.submitted) == 1

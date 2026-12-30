@@ -25,7 +25,8 @@ def _retry_after(response: httpx.Response) -> float | None:
 
 
 async def request_json(
-    client: httpx.AsyncClient, method: str, url: str, *, tries: int = 1, base: float = 1.0, timeout: float = 60.0,
+    client: httpx.AsyncClient, method: str, url: str, *, tries: int = 1, base: float = 1.0,
+    timeout: float = 60.0,  # noqa: ASYNC109 - httpx enforces it, per phase of a request
     before_try: Callable[[], Awaitable[None] | None] | None = None, **kwargs: Any,
 ) -> Any:
     """JSON answer of one call, retried on rate limits, server errors and dropped connections.

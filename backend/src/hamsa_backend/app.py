@@ -190,7 +190,7 @@ def create_app(settings: c.Settings | None = None, transport: httpx.AsyncBaseTra
         return found
 
     @app.get("/api/result/{key}/reviews")
-    async def reviews(key: PlaceKey, verdict: Literal["genuine", "filtered"] | ReviewVerdict | None = None, source: Source | None = None,
+    async def reviews(key: PlaceKey, verdict: Literal["genuine", "filtered", "judged"] | ReviewVerdict | None = None, source: Source | None = None,
                       stars: Annotated[int | None, Query(ge=1, le=5)] = None, has_photos: bool | None = None,
                       fetch_bucket: Literal["recent", "low_star"] | None = None, q: Search = "", sort: Literal[*REVIEW_SORTS] = "newest",
                       page: PageNumber = 1, page_size: PageSize = 20, ids: Annotated[list[str] | None, Depends(review_ids)] = None,

@@ -253,10 +253,11 @@ class Store:
         }
 
     def evidence_run(self, place_key: str, job_id: str | None = None) -> dict[str, Any] | None:
-        """{run_id, place, sources, reddit} of the run whose reviews answer for a place: the given finished job's own; without a
+        """{run_id, place, sources, reddit} of the run whose reviews answer for a place: the given finished job's own, for as long as its link works; without a
         job the public brief's (run_id ''), or the latest private run's while there is no public one."""
         if job_id:
-            row = self._one("SELECT * FROM focused_runs WHERE job_id = ? AND place_key = ?", (job_id, place_key))
+            row = self._one("SELECT * FROM focused_runs WHERE job_id = ? AND place_key = ? AND created_at > ?",
+                            (job_id, place_key, time.time() - c.JOB_TTL_SECONDS))
             job = self.get_job(job_id) if row is None else None
             if row is None and not (job and job["place_key"] == place_key and job["stage"] == "done"):
                 return None
@@ -276,7 +277,7 @@ class Store:
                      has_photos: bool | None = None, fetch_bucket: str | None = None, q: str = "", review_ids: list[str] | None = None, sort: str = "newest",
                      page: int = 1, page_size: int = 20) -> dict[str, Any] | None:
         """One page of the reviews one run read, or None when nothing is stored for it. `verdict=genuine` covers both genuine tags,
-        `verdict=filtered` every judged review that has neither."""
+        `verdict=filtered` every judged review that has neither, and `verdict=judged` all the models gave an answer for."""
         if self._one("SELECT 1 FROM reviews WHERE place_key = ? AND run_id = ? LIMIT 1", (place_key, run_id)) is None:
             return None
         where, args = ["place_key = ?", "run_id = ?"], [place_key, run_id]
@@ -286,6 +287,9 @@ class Store:
         elif verdict == "filtered":
             where.append("verdict NOT IN (?, ?, ?)")
             args += (*c.GENUINE_VERDICTS, c.UNSCORED)
+        elif verdict == "judged":
+            where.append("verdict != ?")
+            args.append(c.UNSCORED)
         elif verdict:
             where.append("verdict = ?")
             args.append(verdict)

@@ -100,6 +100,12 @@ def resume_token(store: Store, supplied: str | None) -> str:
     return secrets.token_urlsafe(32)
 
 
+def open_check(store: Store, token: str | None) -> bool:
+    """Whether the token's check was sent and can still be collected, so that a run with it does not pay again."""
+    receipt = store.pangram_receipt(_receipt_hash(token)) if token else None
+    return bool(receipt and receipt["status"] in (*OPEN, PENDING))
+
+
 class PangramCheck:
     def __init__(self, store: Store, client: Any, token: str, poll_seconds: float, timeout: float = c.PANGRAM_TIMEOUT_SECONDS,
                  on_new_token: Callable[[str], None] = lambda token: None) -> None:

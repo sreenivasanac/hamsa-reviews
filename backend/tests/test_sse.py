@@ -3,6 +3,8 @@ import json
 
 from .fakes import HOTEL
 
+WAIT = 5  # seconds a test waits for something that should already be on its way
+
 
 def parse(text):
     """[(event, data)] of a raw event stream; comments are skipped."""
@@ -18,15 +20,22 @@ async def test_a_run_is_told_from_start_to_finish(api, app, world):
     world.fail["litescrape.tripadvisor.business.reviews"] = 502
     world.gate = asyncio.Event()  # holds the run at its last step until the stream is open
     job = await api.ready(pick={"id": HOTEL})
+    joined = asyncio.Event()
+
+    class Listeners(set):
+        def add(self, queue):
+            super().add(queue)
+            joined.set()
+
+    app.state.jobs.get(job["job_id"]).listeners = Listeners()
     await api.start(job)
     reading = asyncio.create_task(api.get(f"/api/job/{job['job_id']}/events"))
     live = app.state.jobs.get(job["job_id"])
-    while not live.listeners:
-        await asyncio.sleep(0.001)
-    while not world.verdict_requests:
-        await asyncio.sleep(0.001)
-    world.gate.set()
-    r = await reading
+    async with asyncio.timeout(WAIT):
+        await world.verdict_asked.wait()
+        await joined.wait()
+        world.gate.set()
+        r = await reading
     assert r.headers["content-type"].startswith("text/event-stream")
     assert r.headers["cache-control"] == "no-cache" and r.headers["x-accel-buffering"] == "no"
     events = parse(r.text)
@@ -75,14 +84,28 @@ async def test_a_slow_listener_loses_progress_but_not_the_ending(app, api):
 
 async def test_a_quiet_stream_is_kept_alive(api, app, world, monkeypatch):
     """Cloudflare drops a stream that is silent for 100 seconds, and writing a brief can take longer than that."""
-    monkeypatch.setattr("fastapi.routing._PING_INTERVAL", 0.05)
+    monkeypatch.setattr("fastapi.routing._PING_INTERVAL", 0.01)
     world.gate = asyncio.Event()
     job = await api.ready(pick={"id": HOTEL})
     await api.start(job)
-    reading = asyncio.create_task(api.get(f"/api/job/{job['job_id']}/events"))
-    async with asyncio.timeout(5):
-        while not world.verdict_requests:
-            await asyncio.sleep(0.001)
-    await asyncio.sleep(0.2)
-    world.gate.set()
-    assert (await reading).text.count(": ping") >= 2
+    async with asyncio.timeout(WAIT):
+        await world.verdict_asked.wait()
+        text, kept = "", asyncio.Event()
+
+        async def send(message):  # read as it arrives: the test client hands over a stream only once it has ended
+            nonlocal text
+            text += message.get("body", b"").decode()
+            if text.count(": ping") >= 2:
+                kept.set()
+
+        async def receive():
+            await asyncio.Event().wait()
+
+        path = f"/api/job/{job['job_id']}/events"
+        reading = asyncio.create_task(app({"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "scheme": "http", "path": path,
+                                           "raw_path": path.encode(), "query_string": b"", "root_path": "", "headers": [], "server": ("test", 80), "client": None}, receive, send))
+        await kept.wait()
+        assert [name for name, _ in parse(text)][-1] != "done"  # they came while the run was still quiet
+        world.gate.set()
+        await reading
+    assert parse(text)[-1][0] == "done"

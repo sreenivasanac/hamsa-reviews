@@ -39,7 +39,8 @@ class Upstream:
     def __init__(self, client: httpx.AsyncClient, store: Store, settings: c.Settings) -> None:
         self.client, self.store, self.settings = client, store, settings
 
-    async def treg(self, endpoint: str, *, body: Json | None = None, tries: int = 2, timeout: float = 45, **params: Any) -> Json:
+    async def treg(self, endpoint: str, *, body: Json | None = None, tries: int = 2,
+                   timeout: float = 45, **params: Any) -> Json:  # noqa: ASYNC109 - handed to httpx, which enforces it per phase
         s = self.settings
         if not s.treg_token:
             raise SourceFetchError("This server is not set up to read reviews yet.")

@@ -1,8 +1,8 @@
 # Phase 1 Authenticity Experiments & Benchmarks
 
-Date: 2026-12-29 · Repo: `hamsa-reviews` · Total Phase 1 spend: **~$0.5973 actual charged** (**~$0.6647 paid-equivalent**, ceiling: $1.80)
+Date: 2026-12-29 · Repo: `hamsa-reviews` · Total Phase 1 spend: **~$0.6067 actual charged** (**~$0.6740 paid-equivalent**, ceiling: $1.80) + **146 Pangram Individual dashboard credits** ($0 API charge)
 
-> **Status note:** `gemini_text` (157/157, 0 errors) and `gemini_mm` (31/31, 0 errors; 22 live images / 36 photos sent) completed cleanly using the newly filed `GEMINI_API_KEY` (`AQ.A…`, **Free Tier**, 50,000 input tokens/min, paced at 46,000 TPM). Actual Google billing was `$0.00`; paid-equivalent cost (`$0.10/1M` input tokens) is shown below for Phase 2 pricing. `pangram-sdk` (`1.2.0`) was verified and wired into `experiments/benchmark_models.py`, while `pangram_bulk` could not run because `GET /balance` on the API key remained `available_balance_usd: "0.00000"` (`POST /bulk` returned HTTP 402 `Insufficient credits`; dashboard credits are separate from API USD credits).
+> **Status note:** `gemini_text` (157/157, 0 errors) and `gemini_mm` (31/31, 0 errors; 22 live images / 36 photos sent) completed cleanly using the newly filed `GEMINI_API_KEY` (`AQ.A…`, **Free Tier**, 50,000 input tokens/min, paced at 46,000 TPM). Actual Google billing was `$0.00`; paid-equivalent cost (`$0.10/1M` input tokens) is shown below for Phase 2 pricing. `pangram-sdk` (`1.2.0`) was verified and wired into `experiments/benchmark_models.py`, confirming the API-vs-dashboard wallet split (`GET /balance` showed `available_balance_usd: "0.00000"` and `POST /bulk` returned HTTP 402 `Insufficient credits`). All 88 queued long reviews were then checked on Pangram 4.2 through the web dashboard (`data/phase1/results/pangram_web.json`, 146/3,000 credits used) and evaluated paired with `jev-1.16.0` (`data/phase1/results/jev_plus_pangram.json`, 80/80 gold reviews `≥50w`, 0 errors).
 
 ---
 
@@ -147,10 +147,29 @@ Specific fixes confirmed on Nissan: `"From the initial consultation... Nissan of
 | OpenAI | `gpt-5.4-mini-2026-03-17` | Yes | 3,256 ms | $0.00187 | Returned clean raw JSON via `response_format` |
 | Anthropic | `claude-sonnet-4-6` | Yes | 4,073 ms | $0.00845 | Wrapped JSON in ```` ```json ```` markdown fence — strip fences or use tool-use in Phase 2 |
 
-### Pangram 4.2 Bulk (`pangram_bulk`)
-- Integrated `pangram-sdk` (`1.2.0`) using `list_models()`, `submit_bulk()`, `wait_for_bulk()`, and `get_bulk_results()`; live `list_models()` returned `["default", "pangram-4", "pangram-4.1", "pangram-4.2"]`.
-- Both the 15-unit batch and a 1-item diagnostic probe returned `HTTP 402 {"detail":"Insufficient credits"}`.
-- Verified via `client.get_balance()`: `purchased_balance_usd: "0.00000"`, `subscription_included_balance_usd: "0.00000"`, `available_balance_usd: "0.00000"` (`total_requests: 0` in Dec 2026). Dashboard credits cannot be spent through the API.
+### Pangram 4.2 API Wallet Split & Dashboard Benchmark (`pangram_web` + `jev_plus_pangram`)
+- **API wallet split:** Integrated `pangram-sdk` (`1.2.0`) using `list_models()`, `submit_bulk()`, `wait_for_bulk()`, and `get_bulk_results()`; live `list_models()` returned `["default", "pangram-4", "pangram-4.1", "pangram-4.2"]`. Both the 15-unit batch and a 1-item diagnostic probe returned `HTTP 402 {"detail":"Insufficient credits"}`. `client.get_balance()` confirmed `purchased_balance_usd: "0.00000"`, `subscription_included_balance_usd: "0.00000"`, `available_balance_usd: "0.00000"` (`total_requests: 0` in Dec 2026) — web dashboard credits cannot be spent through the API.
+- **Web dashboard run (`data/phase1/results/pangram_web.json`, Pangram Individual):** Multi-file upload checked **88/88** queued reviews, moving credits from `3,000 → 2,854` (**146 credits used**, ~95% remaining):
+  - **Tier 1 (25 checked):** 8 AI, 1 Mixed, 16 Human (39 credits)
+  - **Tier 2 (55 checked):** 0 AI, 1 Mixed, 54 Human (94 credits)
+  - **Tier 3 (8 extra Nissan non-gold):** 4 AI (`#81`, `#83`, `#88` at 100%; `#85` at 83%), 2 Mixed (`#82` 1★ complaint 71% AI / 29% AI-assisted; `#84` 41% AI / 59% human), 2 Human (`#86`, `#87`) (13 credits)
+- **80 gold reviews (`≥50` words) by gold label:**
+  - `ai_generated`: **3/5** flagged (missed `#3` Nissan and `#4` CarMax; Gemini also did not call either AI, and Jev put `#4` at `0.28`).
+  - `staff_solicited`: **2/5** flagged (`#8` Nissan, `#9` barber shop).
+  - `suspicious`: **0/2** · `generic`: **0/2** · `genuine_brief`: **0/8**.
+  - `genuine_detailed`: **5/58** flagged (**5/66 = 7.6%** of genuine reviews flagged): `#22` hotel 5★ (487w, 100% AI), `#23` Original Joe's 1★ (247w, 100% AI), `#24` CarMax 5★ (302w, 77% AI / 23% AI-assisted), `#31` Safelite Trustpilot 1★ (332w, 50% AI / 50% AI-assisted), and `#20` barber shop 4★ (62w, `"Possibly AI"`, Jev `ai_written=0.14` — likeliest true false positive).
+- **Operational takeaways:** **68/88 (77.3%)** local business reviews triggered Pangram's `"too short to classify with certainty"` caveat (`"Possibly AI"`: 9, `"Possibly human"`: 59). Fractions measure classified text share, not confidence. Four of the five flagged genuine reviews (plus Tier 3 Nissan 1★ `#82`) describe concrete first-hand visits or complaints polished with AI — **never auto-drop a review on a Pangram AI flag alone**, and always pass Pangram's short-text caveat alongside fractions when enabled.
+
+#### Paired `jev_forensic` vs. `jev_plus_pangram` (80 Gold Reviews `≥50w`)
+
+`data/phase1/results/jev_plus_pangram.json` (`jev-1.16.0`, **3.58s wall**, `222,367` input tokens, **$0.00934**, 0 errors):
+
+| Arm | N | 7-Class Acc | Macro-F1 | Binary Acc | Genuine Drop | Noise Leak |
+|---|---:|---:|---:|---:|---:|---:|
+| `jev_forensic` (80 long) | 80 | 85.0% | 0.681 | 92.5% | 3/66 (4.5%) | 3/14 (21.4%) |
+| **`jev_plus_pangram` (80 long)** | **80** | **86.3%** | **0.690** | **92.5%** | 3/66 (4.5%) | 3/14 (21.4%) |
+
+Only **1/80** verdict shifted (`yelp:nMPuMKuYdbiJDISlIe7SCg` auto-repair: `genuine_brief → genuine_detailed`); **0/80** binary shifts occurred, and Jev kept all 5 Pangram-flagged genuine reviews (`#20`, `#22`, `#23`, `#24`, `#31`) as `genuine_detailed`. This confirms Pangram 4.2 stays strictly opt-in.
 
 ---
 
@@ -194,12 +213,13 @@ Key qualitative gains in v2 verdict:
 | `crawl4ai.yelp.business.reviews` | 9 | 0 | $0.00126 |
 | `litescrape.yelp.business.search` | 7 | 0 | $0.00105 |
 | `litescrape.yelp.business.reviews` | 6 | 0 | $0.00090 |
+| `jev:jev_plus_pangram` (80 reviews) | 80 | 0 | $0.00934 |
 | `litescrape.tripadvisor.business.reviews` | 6 | 1 | $0.00075 |
 | `litescrape.tripadvisor.search.general` | 1 | 0 | $0.00015 |
 | `pangram:bulk` | 1 | 1 | $0.00000 |
-| **Subtotal (`data/phase1/spend.json`)** | — | — | **$0.65595** paid-equiv ($0.58864 billed†) |
+| **Subtotal (`data/phase1/spend.json`)** | — | — | **$0.66529** paid-equiv ($0.59797 billed†) |
 | Quoted Reddit probe (`reddit_quoted_probe.json`) | 3 | 0 | $0.00270 |
 | Maps SERP discovery (6 queries, outside ledger) | 6 | 0 | ~$0.00600 |
-| **Grand Total Phase 1** | — | — | **~$0.6647** paid-equiv (**~$0.5973** actual charged) |
+| **Grand Total Phase 1** | — | — | **~$0.6740** paid-equiv (**~$0.6067** actual charged) + 146 Pangram credits |
 
 *†Gemini calls ran on Google Free Tier (`$0.00` billed); paid-equivalent amounts at `$0.10/1M` input tokens are logged for budgeting. The completed `gemini_text` 157-item run itself was `$0.03980` paid-equiv (`$0.01836` was from the cancelled unpaced run before the 46k TPM pacer was added).*

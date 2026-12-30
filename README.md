@@ -1,74 +1,98 @@
-# Review Sieve (real-reviews)
+# Hamsa Reviews
 
-Search for a business; its reviews on Google Maps, Yelp, Tripadvisor and Trustpilot are read and judged by models, and you get an honest rating, the problems to watch for, and every review tagged genuine, generic, empty or suspicious with the reasons. Live at https://reviews.pragnyalabs.com.
+Look up a local business and read what its genuine reviews warn about, what rating they support, and what to ask before you commit. It is for anyone choosing a dentist, a car dealer or a hotel from hundreds of near-identical 5-star reviews.
 
-| Search | Setup and cost | Audit |
+Live site: https://reviews.pragnyalabs.com. It still runs the first version; the one described here replaces it at the next release.
+
+| The brief | The evidence behind it | On a phone |
 |---|---|---|
-| ![Search suggestions](docs/screenshots/search.jpg) | ![Sites and cost before running](docs/screenshots/setup.jpg) | ![Audit result](docs/screenshots/result.jpg) |
+| ![Brief for a car dealer: Proceed with precautions, 3.7 stars, with recent complaints and questions to ask](docs/screenshots/brief.jpg) | ![Evidence tab with reviews per week, stars before and after filtering, and how 4.6 becomes 3.7](docs/screenshots/evidence.jpg) | ![The same brief on a phone](docs/screenshots/brief-phone.jpg) |
 
-No hand-written rules: all judging is done by models. Code moves data and computes averages.
+| Find a business | See the price first |
+|---|---|
+| ![Home page with the search box and briefs that are free to read](docs/screenshots/home.jpg) | ![Setup page with the sites to read, the models to use and the price](docs/screenshots/setup.jpg) |
 
-| Stage | Through | Who pays |
+The car dealer brief comes from real reviews collected in November 2026. The other businesses on the home and setup screens are test data.
+
+## The problem
+
+A 4.6 rating can hide a bad year. Staff ask happy customers for a review at the counter, some reviews are written by AI, and many say only "great service". The review that mentions the surprise fee is on page nine.
+
+Hamsa is the swan in Indian myth that can drink the milk out of milk mixed with water.
+
+## How it works
+
+```mermaid
+flowchart LR
+    A[Name or link] --> B[Google Maps, Yelp, Reddit,<br>and Tripadvisor or Trustpilot]
+    B --> C[Newest reviews<br>plus the lowest-rated ones]
+    C --> D[Facts from dates, photos<br>and reviewer histories]
+    D --> E[Small model labels<br>each review]
+    E -->|genuine reviews| F[Large model<br>writes the brief]
+    E -->|filtered out, still readable| G[Evidence]
+    F --> H[Brief]
+    F --> G
+```
+
+Models decide which reviews are genuine. There are no keyword lists or hand-set rules for that; the code collects facts, does the averages and passes them on. In a test on 157 hand-labelled reviews, the default small model told genuine from not genuine correctly 91% of the time ([method and results](docs/phase1_experiments.md)). Its label is an opinion about a review and proves nothing about the person who wrote it.
+
+## What you get
+
+- A verdict in plain words, with a rating worked out from the genuine reviews next to the listed one.
+- Problems from the last 6 months first. Older ones that keep coming back are listed separately.
+- Three to six questions to ask the business, each tied to the complaints that prompted it.
+- Caveats found inside 4-star and 5-star reviews, and photos from genuine visits.
+- A link from each claim to the reviews behind it.
+- An Evidence tab with every review, the reason for its label, the charts and the reviewers' other Google reviews.
+- A version of the brief rewritten for your purpose, such as buying a used car.
+
+Finished briefs are free to read and share. A new one runs on your own API keys, and the page shows the price before you start. With the default models, 500 reviews cost about $0.22.
+
+| Job | Default | You can also pick |
 |---|---|---|
-| Search suggestions, phone and website of the picked business | Google Places API (New) | the server's `GOOGLE_PLACES_API_KEY`, capped per day |
-| Matching across sites, reviews, reviewer profiles | treg (Litescrape, Crawl4AI, DataForSEO) | the server's `TREG_TOKEN`, capped per day |
-| AI-text detector, optional | Pangram | visitor's key |
-| Per-review tag, weight and signals, for every review | Jev (typesafe.ai) | visitor's key |
-| Verdict, fair rating, problems, source comparison, from the genuine-tagged reviews only | Grok | visitor's key |
+| Label each review | Jev 1.16 | Gemini, with review photos if you want |
+| Check long reviews for AI writing | Off | Pangram 4.2 |
+| Write the brief | Grok 4.7 | Gemini, OpenAI or Claude |
 
-Jev is the cheap filter and Grok the expensive reader: Grok is sent only the reviews Jev tags `genuine_detailed` or `genuine_brief`, plus counts of the rest. Reviews tagged generic, empty or suspicious cost no Grok tokens; they stay viewable on the page through the tag filters.
+## Quick start
 
-Visitors see the cost before running. Their keys are used for one run, held in memory only, never logged or stored.
-
-## Files
-
-- `sources.py` the four review sites behind one shape: search, match, fetch, reviewer history. Endpoints and limits are constants at the top.
-- `pipeline.py` Jev questions, Grok prompt, Pangram, prices for the estimate.
-- `server.py` stdlib web server, in-memory jobs, disk cache and saved audits in `data/`.
-- `static/index.html` the whole page. `APP_NAME`, tag labels and signal names are constants at the top of the script.
-- `deploy/` systemd unit, nginx site, and `set-token.sh`; `deploy.sh` copies code and restarts.
-
-## Run locally
+You need [uv](https://docs.astral.sh/uv/) and [pnpm](https://pnpm.io/). This runs the whole app over made-up review sites and models, so it needs no keys and costs nothing:
 
 ```bash
-uv run python server.py            # http://127.0.0.1:8040
+cd frontend && pnpm install && pnpm build
+cd ../backend && uv run uvicorn tests.fake_app:app --port 18040
 ```
 
-Locally the fetch uses the signed-in `treg` CLI's token.
+Open http://127.0.0.1:18040, search for "hotel", and type anything as the API keys.
 
-## v2 backend (in progress, not live yet)
-
-`backend/` is the server for the next version, which writes a pre-visit decision brief. It is a FastAPI app with an SQLite store and live progress events, and it has no web page yet. The live site still runs the files above.
+To read real reviews, put `TREG_TOKEN` (a [treg](https://treg.to) token, which pays for the review fetches) and `GOOGLE_PLACES_API_KEY` in `.env` at the top of the repo, then start the real server from `backend/`:
 
 ```bash
-uv run pytest                                              # no network, no cost
-cd backend
-uv run uvicorn tests.fake_app:app --port 18040             # full flow over fake review sites and models
-uv run uvicorn hamsa_backend.app:app --port 8041           # the real server; API docs at /docs
+uv run uvicorn hamsa_backend.app:app --port 8041
 ```
 
-The real server reads `TREG_TOKEN`, `GOOGLE_PLACES_API_KEY` and the two daily caps from the environment or `.env`, and falls back to the signed-in `treg` CLI. It keeps its database and photo copies in `data/`; set `HAMSA_DATA_DIR` to use another folder.
+| Optional setting | What it does | Default |
+|---|---|---|
+| `TREG_DAILY_CALL_CAP` | Most review-site calls the server pays for in a day | 6000 |
+| `PLACES_DAILY_CALL_CAP` | Most Google Places calls in a day | 3000 |
+| `HAMSA_DATA_DIR` | Folder for the database and photo copies | `data/` |
 
-## Deploy
+Run the tests with `uv run pytest` in `backend/` and `pnpm test` in `frontend/`. Neither uses the network. `./deploy.sh` builds and deploys to the project's own server, and `./deploy/set-token.sh` stores the treg token there.
 
-```bash
-./deploy.sh
-```
+## Your keys and data
 
-```bash
-./deploy/set-token.sh
-```
+Your API keys stay in the server's memory for one run. They are not written to disk or logged, and the browser does not save them. Review text goes to the model providers you pick, under your keys.
 
-The second script asks for a treg token with hidden input and writes it to `~/apps/real-reviews/.env` on the server. `GOOGLE_PLACES_API_KEY` (a Google Cloud key restricted to the Places API (New)) goes in the same file. Optional there: `TREG_DAILY_CALL_CAP` (default 6000 calls, about $1 a day) and `PLACES_DAILY_CALL_CAP` (default 3000 calls).
+The server keeps finished briefs, the public reviews behind them and copies of their photos. Fetched reviews are reused for 7 days. A brief rewritten for your purpose is not listed on the home page and its link works for 3 hours.
 
-## Limits and known gaps
+## Known gaps
 
-- Suggestions come from Google's Places Autocomplete (New), and the picked place's phone and website from Place Details, when `GOOGLE_PLACES_API_KEY` is set (capped by `PLACES_DAILY_CALL_CAP`, default 3000 calls a day). "Near" is added to the typed text. Without the key, or past the cap, suggestions fall back to treg's Google Maps keyword search, which does not complete partial words.
-- The setup page opens as soon as the Google listing is known; Yelp, Tripadvisor and Trustpilot rows show a spinner and fill in as each answers.
+- A run reads at most 1,500 reviews, so a business with more gets its newest and its lowest-rated ones.
+- Only Google shows a reviewer's other reviews.
+- Trustpilot reviews cover a whole company and cannot be narrowed to one branch.
+- Tripadvisor and Trustpilot are added by the type of business, or when you paste their link.
+- Grok does not cap its own reasoning, so a rare long answer can cost more than the maximum shown.
 
-- Up to 500 reviews per site by default (visitor can pick 100, 200, 500 or as many as possible), 1,500 in total; reviewer histories for up to 120 Google reviewers.
-- Fetched reviews and reviewer profiles are reused for 7 days. The last audit of each business is saved and shareable as `/?place=<id>`.
-- A Yelp listing is selected automatically only when its phone number equals the Google listing's. Tripadvisor and Trustpilot listings are offered for the visitor to tick. Trustpilot reviews are company-wide, not per branch.
-- Yelp's search provider fails at times; the page then says Yelp is not offered. A pasted Yelp link cannot be used: the reviews API needs Yelp's internal business id.
-- Only Google exposes a reviewer's other reviews; other sites link out to the profile.
-- "Near" is typed by the visitor (remembered in the browser); there is no IP-based location.
+## Credits
+
+Reviews are fetched through [treg](https://treg.to), and business search uses the Google Places API. The interface is built with React, [shadcn/ui](https://ui.shadcn.com), [Base UI](https://base-ui.com) and Recharts, and set in [Libre Franklin](https://github.com/impallari/Libre-Franklin). There is no licence file yet, so no reuse rights are granted.

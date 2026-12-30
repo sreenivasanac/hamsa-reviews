@@ -6,9 +6,13 @@ See `PRODUCT.md` for full product scope and `docs/phase1_experiments.md` for Pha
 
 ## Stack & Commands
 
-- Target v2 stack: FastAPI + SQLite (`uv`) backend and React + Vite + Tailwind CSS + shadcn/ui (`pnpm`) frontend.
-- Legacy v1 (`server.py`, `sources.py`, `pipeline.py`, `static/index.html`) stays until replaced by the rebuild PRs; run legacy locally with `uv run python server.py` (port 8040).
-- Live site: `https://reviews.pragnyalabs.com` on Hetzner (port 8040). Do not disturb the live service until cutover.
+- Backend: `backend/` (FastAPI + SQLite, `uv`). Frontend: `frontend/` (React 19 + Vite + Tailwind CSS 4 + shadcn/ui sources on Base UI, `pnpm`). The backend serves `frontend/dist`.
+- Backend checks: `cd backend && uv run pytest` (no network, no cost) and `uvx ruff check .`.
+- Frontend checks: `cd frontend && pnpm test && pnpm typecheck && pnpm lint && pnpm build`.
+- Run it free, over fake review sites and models: `cd frontend && pnpm build`, then `cd backend && uv run uvicorn tests.fake_app:app --port 18040`.
+- Run the real server: `cd backend && uv run uvicorn hamsa_backend.app:app --port 8041`. Searches and fetches spend the server's treg and Places calls.
+- Design: `DESIGN.md` for the rules, `frontend/src/styles/tokens.css` for the values, `docs/design/` for the approved mockups.
+- Live site: `https://reviews.pragnyalabs.com` on Hetzner (service `real-reviews`, port 8040, `deploy.sh`). It runs v1 until the v2 cutover; do not disturb it before then.
 
 ## Rules to hold in review
 

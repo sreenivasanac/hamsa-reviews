@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-ROOT = Path("/Users/sreenivasanac/SoftwareProjects/hamsa-reviews")
+ROOT = Path(__file__).resolve().parents[1]
 PHASE1 = ROOT / "data" / "phase1"
 PLACES_DIR = PHASE1 / "places"
 OLD_NISSAN = ROOT / "data" / "results" / "0x8091e3270d81b339_0x9fde261ccb5c799e.json"

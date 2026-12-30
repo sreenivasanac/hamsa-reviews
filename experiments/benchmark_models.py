@@ -19,7 +19,7 @@ from typing import Any
 
 import httpx
 
-ROOT = Path("/Users/sreenivasanac/SoftwareProjects/hamsa-reviews")
+ROOT = Path(__file__).resolve().parents[1]
 PHASE1 = ROOT / "data" / "phase1"
 RESULTS_DIR = PHASE1 / "results"
 SPEND_FILE = PHASE1 / "spend.json"
@@ -269,28 +269,33 @@ def call_jev_arm(
         pg = pangram_map.get(r["id"]) if pangram_map else None
         state = build_state(r, include_forensics=include_forensics, pangram=pg)
         t0 = time.monotonic()
-        with httpx.Client(timeout=60.0) as c:
-            resp = c.post(
-                JEV_URL,
-                headers={"Authorization": f"Bearer {key}"},
-                json={"model": JEV_MODEL, "state": state, "questions": qs},
-            )
-        ms = int((time.monotonic() - t0) * 1000)
-        if resp.status_code != 200:
-            return r["id"], None, ms, 0, f"HTTP {resp.status_code}: {resp.text[:100]}"
-        j = resp.json()
-        ans = j["answers"]
-        toks = int((j.get("usage") or {}).get("input_tokens") or 0)
-        parsed = {
-            "verdict": ans["verdict"]["choice"],
-            "confidence": ans["verdict"].get("confidence"),
-            "weight": round(float(ans["weight"]["score"]) / 4.0, 3),
-            "model": j.get("model"),
-            "latency_ms": ms,
-            "input_tokens": toks,
-            **{k: round(float(ans[k]["noul"]), 3) for k in NOUL_QUESTIONS},
-        }
-        return r["id"], parsed, ms, toks, ""
+        toks = 0
+        try:
+            with httpx.Client(timeout=60.0) as c:
+                resp = c.post(
+                    JEV_URL,
+                    headers={"Authorization": f"Bearer {key}"},
+                    json={"model": JEV_MODEL, "state": state, "questions": qs},
+                )
+            ms = int((time.monotonic() - t0) * 1000)
+            if resp.status_code != 200:
+                return r["id"], None, ms, 0, f"HTTP {resp.status_code}: {resp.text[:100]}"
+            j = resp.json()
+            toks = int((j.get("usage") or {}).get("input_tokens") or 0)
+            ans = j["answers"]
+            parsed = {
+                "verdict": ans["verdict"]["choice"],
+                "confidence": ans["verdict"].get("confidence"),
+                "weight": round(float(ans["weight"]["score"]) / 4.0, 3),
+                "model": j.get("model"),
+                "latency_ms": ms,
+                "input_tokens": toks,
+                **{k: round(float(ans[k]["noul"]), 3) for k in NOUL_QUESTIONS},
+            }
+            return r["id"], parsed, ms, toks, ""
+        except Exception as exc:
+            ms = int((time.monotonic() - t0) * 1000)
+            return r["id"], None, ms, toks, f"{type(exc).__name__}: {str(exc)[:100]}"
 
     spend.ensure(len(items) * 2000 * JEV_IN_USD + 0.01)
     with ThreadPoolExecutor(max_workers=8) as ex:
@@ -302,7 +307,10 @@ def call_jev_arm(
                 spend.add(f"jev:{arm_name}", True, ms, toks * JEV_IN_USD, f"tok={toks}")
             else:
                 errors += 1
-                spend.add(f"jev:{arm_name}", False, ms, 0.0, err)
+                if toks > 0:
+                    total_tokens += toks
+                    total_usd += toks * JEV_IN_USD
+                spend.add(f"jev:{arm_name}", toks > 0, ms, toks * JEV_IN_USD, err)
 
     wall_s = round(time.monotonic() - t_start, 2)
     out = {

@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-ROOT = Path("/Users/sreenivasanac/SoftwareProjects/hamsa-reviews")
+ROOT = Path(__file__).resolve().parents[1]
 PHASE1 = ROOT / "data" / "phase1"
 RESULTS_DIR = PHASE1 / "results"
 

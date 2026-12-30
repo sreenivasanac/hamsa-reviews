@@ -9,6 +9,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import urllib.parse
 from collections import Counter
@@ -19,7 +20,7 @@ from typing import Any
 
 import httpx
 
-ROOT = Path("/Users/sreenivasanac/SoftwareProjects/hamsa-reviews")
+ROOT = Path(__file__).resolve().parents[1]
 CACHE_DIR = ROOT / "data" / "cache"
 RESULTS_DIR = ROOT / "data" / "results"
 OUT_DIR = ROOT / "data" / "phase1"
@@ -78,6 +79,7 @@ def load_treg_auth() -> tuple[str, str | None]:
 class SpendTracker:
     def __init__(self, path: Path) -> None:
         self.path = path
+        self._lock = threading.Lock()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists():
             self.data = json.loads(path.read_text())
@@ -85,36 +87,38 @@ class SpendTracker:
             self.data = {"total_usd": 0.0, "calls": {}, "errors": {}, "entries": []}
 
     def check_budget(self, next_cost: float = 0.01) -> None:
-        if self.data["total_usd"] + next_cost > MAX_BUDGET_USD:
-            raise RuntimeError(
-                f"Budget guard triggered: spent ${self.data['total_usd']:.4f} + ${next_cost:.4f} > ${MAX_BUDGET_USD:.2f}"
-            )
+        with self._lock:
+            if self.data["total_usd"] + next_cost > MAX_BUDGET_USD:
+                raise RuntimeError(
+                    f"Budget guard triggered: spent ${self.data['total_usd']:.4f} + ${next_cost:.4f} > ${MAX_BUDGET_USD:.2f}"
+                )
 
     def record(self, endpoint: str, ok: bool, latency_ms: int, cost_usd: float, note: str = "") -> None:
-        self.data["calls"][endpoint] = self.data["calls"].get(endpoint, 0) + 1
-        if not ok:
-            self.data["errors"][endpoint] = self.data["errors"].get(endpoint, 0) + 1
-        actual_cost = cost_usd if ok else 0.0
-        self.data["total_usd"] = round(self.data["total_usd"] + actual_cost, 6)
-        self.data["entries"].append(
-            {
-                "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                "endpoint": endpoint,
-                "ok": ok,
-                "latency_ms": latency_ms,
-                "cost_usd": actual_cost,
-                "note": note[:120],
-            }
-        )
-        self.save()
-
-    def save(self) -> None:
-        self.path.write_text(json.dumps(self.data, indent=2))
+        with self._lock:
+            self.data["calls"][endpoint] = self.data["calls"].get(endpoint, 0) + 1
+            if not ok:
+                self.data["errors"][endpoint] = self.data["errors"].get(endpoint, 0) + 1
+            actual_cost = cost_usd if ok else 0.0
+            self.data["total_usd"] = round(self.data["total_usd"] + actual_cost, 6)
+            self.data["entries"].append(
+                {
+                    "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    "endpoint": endpoint,
+                    "ok": ok,
+                    "latency_ms": latency_ms,
+                    "cost_usd": actual_cost,
+                    "note": note[:120],
+                }
+            )
+            tmp = self.path.with_suffix(self.path.suffix + ".tmp")
+            tmp.write_text(json.dumps(self.data, indent=2))
+            tmp.replace(self.path)
 
 
 class Telemetry:
     def __init__(self, path: Path) -> None:
         self.path = path
+        self._lock = threading.Lock()
         self.data: dict[str, Any] = json.loads(path.read_text()) if path.exists() else {
             "endpoints": {},
             "yelp_comparisons": [],
@@ -124,22 +128,22 @@ class Telemetry:
         }
 
     def log_call(self, endpoint: str, ok: bool, latency_ms: int, rows: int = 0, error: str = "") -> None:
-        ep = self.data["endpoints"].setdefault(
-            endpoint, {"calls": 0, "ok": 0, "fail": 0, "latencies_ms": [], "total_rows": 0, "errors": []}
-        )
-        ep["calls"] += 1
-        if ok:
-            ep["ok"] += 1
-            ep["total_rows"] += rows
-        else:
-            ep["fail"] += 1
-            if error and len(ep["errors"]) < 10:
-                ep["errors"].append(error[:160])
-        ep["latencies_ms"].append(latency_ms)
-        self.save()
-
-    def save(self) -> None:
-        self.path.write_text(json.dumps(self.data, indent=2))
+        with self._lock:
+            ep = self.data["endpoints"].setdefault(
+                endpoint, {"calls": 0, "ok": 0, "fail": 0, "latencies_ms": [], "total_rows": 0, "errors": []}
+            )
+            ep["calls"] += 1
+            if ok:
+                ep["ok"] += 1
+                ep["total_rows"] += rows
+            else:
+                ep["fail"] += 1
+                if error and len(ep["errors"]) < 10:
+                    ep["errors"].append(error[:160])
+            ep["latencies_ms"].append(latency_ms)
+            tmp = self.path.with_suffix(self.path.suffix + ".tmp")
+            tmp.write_text(json.dumps(self.data, indent=2))
+            tmp.replace(self.path)
 
 
 def treg_call(
@@ -428,7 +432,7 @@ def fetch_google_reviews(
             page = treg_call(client, token, org, spend, tel, "litescrape.google.maps.reviews", params=params, timeout=45.0)
         except Exception as e:
             print(f"    google page error: {e}")
-            break
+            raise RuntimeError(f"Incomplete Google review fetch after {len(reviews)} reviews: {e}") from e
         if not page.get("reviews"):
             break
         info = info or page.get("place_info") or {}

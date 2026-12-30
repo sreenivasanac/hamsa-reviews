@@ -207,7 +207,8 @@ class Settings:
         cli = Path.home() / ".treg" / "config.json"
         if not token and cli.exists():
             saved = json.loads(cli.read_text())
-            token, org = saved.get("token"), saved.get("active_org")
+            token = saved.get("token")
+            org = org or saved.get("active_org")
         return cls(
             data_dir=Path(env.get("HAMSA_DATA_DIR") or REPO_ROOT / "data"),
             db_path=Path(env["HAMSA_DB_PATH"]) if env.get("HAMSA_DB_PATH") else None,

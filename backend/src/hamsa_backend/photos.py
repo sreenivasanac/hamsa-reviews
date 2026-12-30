@@ -1,7 +1,9 @@
 """Review thumbnails, copied to disk while a run fetches them: Google's `grass-cs` photo links stop working within weeks."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import weakref
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -35,6 +37,7 @@ def check_photo_url(url: str) -> str:
 class PhotoCache:
     def __init__(self, store: Store, client: httpx.AsyncClient, folder: Path) -> None:
         self.store, self.client, self.folder = store, client, folder
+        self._locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
         folder.mkdir(parents=True, exist_ok=True)
 
     def open(self, photo_id: str) -> tuple[Path, str] | None:
@@ -45,19 +48,24 @@ class PhotoCache:
     async def fetch(self, url: str, place_key: str, review_id: str) -> str | None:
         """Cache one thumbnail and return its id, or None when the site no longer serves a usable image."""
         photo_id = photo_id_for(check_photo_url(url))
-        if self.open(photo_id):
-            return photo_id
-        data, mime = await self._download(url)
-        ok = bool(data)
-        name = f"{photo_id}.{c.PHOTO_MIME[mime]}" if ok else None
-        if ok:
-            await anyio.Path(self.folder / name).write_bytes(data)
-        self.store.save_photo({
-            "photo_id": photo_id, "place_key": place_key, "review_id": review_id, "source_url": url, "local_path": name,
-            "mime_type": mime if ok else None, "byte_size": len(data), "status": "cached" if ok else "failed",
-            "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        })
-        return photo_id if ok else None
+        lock = self._locks.get(photo_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[photo_id] = lock
+        async with lock:
+            if self.open(photo_id):
+                return photo_id
+            data, mime = await self._download(url)
+            ok = bool(data)
+            name = f"{photo_id}.{c.PHOTO_MIME[mime]}" if ok else None
+            if ok:
+                await anyio.Path(self.folder / name).write_bytes(data)
+            self.store.save_photo({
+                "photo_id": photo_id, "place_key": place_key, "review_id": review_id, "source_url": url, "local_path": name,
+                "mime_type": mime if ok else None, "byte_size": len(data), "status": "cached" if ok else "failed",
+                "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            })
+            return photo_id if ok else None
 
     async def _download(self, url: str) -> tuple[bytes, str]:
         """(bytes, mime), or empty bytes for a refusal, a redirect, a non-image or an oversized file."""

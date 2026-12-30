@@ -75,3 +75,20 @@ async def test_missed_photos_are_counted(store, tmp_path):
     r = {"id": "google:1", "photos": [URL, "https://evil.example/x.png"]}
     assert await photos.cache_reviews("P", [r], lambda d, t: None) == 1
     assert r["photos"] == [{"photo_id": photo_id_for(URL)}, {"photo_id": None}]
+
+
+async def test_concurrent_fetches_do_not_overwrite_cached_photo(store, tmp_path):
+    import asyncio
+    calls = 0
+
+    async def answer(req):
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0.02)
+        return httpx.Response(200, content=PNG, headers={"content-type": "image/png"}) if calls == 1 else httpx.Response(404)
+
+    photos = PhotoCache(store, httpx.AsyncClient(transport=httpx.MockTransport(answer)), tmp_path / "photos")
+    first, second = await asyncio.gather(photos.fetch(URL, "P", "google:1"), photos.fetch(URL, "P", "google:2"))
+    pid = photo_id_for(URL)
+    assert (first, second, calls) == (pid, pid, 1)
+    assert photos.open(pid) is not None

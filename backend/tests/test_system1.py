@@ -114,3 +114,21 @@ async def test_photo_check_end_to_end(api, world):
     assert done["stage"] == "done"
     rows = (await api.get(f"/api/result/{HOTEL}/reviews", has_photos=True, page_size=100)).json()["results"]
     assert rows and all("photo_matches_visit" in r["scores"] for r in rows)
+
+
+async def test_malformed_null_weight_counts_as_unscored(world):
+    calls = [0]
+
+    def handler(req):
+        calls[0] += 1
+        if calls[0] == 1:
+            return httpx.Response(200, json={"answers": {"verdict": {"choice": "genuine_detailed"}, "weight": None}})
+        return httpx.Response(200, json={"answers": {
+            "verdict": {"choice": "genuine_detailed", "confidence": 0.9},
+            "weight": {"score": 3},
+            **{k: {"noul": 0.5} for k in ("genuine", "specifics", "balanced", "reviewer_credible", "surge", "solicited", "ai_written", "reports_problem")},
+        }})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        scores = await System1(client, "jev", "k", retry_base=0).score_reviews([(STATE, ()), (STATE, ())], quiet)
+    assert scores[0] is None and scores[1]["verdict"] == "genuine_detailed"

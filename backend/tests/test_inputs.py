@@ -144,3 +144,9 @@ async def test_a_failed_read_is_not_called_a_listing_without_reviews(api, world)
     world.fail.clear()
     r = await api.post("/api/place", {"q": "empty-company.com"})
     assert r.status_code == 502 and "returned no reviews" in r.json()["error"]
+
+
+async def test_explicit_zero_trustpilot_listing_returns_no_reviews(api, world):
+    world.t_crawl4ai_trustpilot_business_reviews = lambda p: {"rows": [], "data": {"meta": {"warnings": ["module: trustpilot-reviews: Zero · TrustScore 0 from 0 reviews"]}}}
+    r = await api.post("/api/place", {"q": "zero-reviews.com"})
+    assert r.status_code == 502 and "returned no reviews" in r.json()["error"]

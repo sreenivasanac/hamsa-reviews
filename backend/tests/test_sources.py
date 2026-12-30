@@ -117,6 +117,13 @@ async def test_an_empty_trustpilot_listing_does_not_hide_the_other_spelling(api,
         assert (tp["id"], tp["reviews"], tp["selected"]) == ("safelite.com", 5313, True)
 
 
+async def test_find_trustpilot_keeps_listing_when_rows_exist_without_total(reader, world):
+    real = world.t_crawl4ai_trustpilot_business_reviews
+    world.t_crawl4ai_trustpilot_business_reviews = lambda p: {**real(p), "data": {"meta": {"warnings": []}}}
+    found = await reader.find_trustpilot({"website": "https://www.safelite.com/"})
+    assert len(found) == 1 and found[0]["reviews"] is None and found[0]["selected"] is True
+
+
 async def test_a_yelp_search_without_a_match_is_asked_once(reader, world):
     world.t_litescrape_yelp_business_search = lambda p: {"organic_results": []}
     assert await reader.find_yelp("Hotel Valencia", "San Jose") == []

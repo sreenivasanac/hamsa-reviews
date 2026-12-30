@@ -471,12 +471,10 @@ class Reader:
     async def find_trustpilot(self, place: Json) -> list[Json]:
         bare = host_of(place.get("website")).removeprefix("www.")
         entry = await self.trustpilot_listing(f"www.{bare}", bare) if bare else None
-        return [{**entry, "selected": True, "why": "Same website as the Google listing"}] if entry and entry["reviews"] else []
+        return [{**entry, "selected": True, "why": "Same website as the Google listing"}] if entry else []
 
     async def trustpilot_listing(self, *domains: str) -> Json | None:
-        """The company's Trustpilot listing under the first of `domains` that has reviews: it is filed with or without `www.`.
-        An empty listing is returned only when no spelling has any."""
-        empty = None
+        """The company's Trustpilot listing under the first of `domains` that has reviews: it is filed with or without `www.`."""
         for domain in domains:
             entry = candidate("trustpilot", domain, domain, f"Company-wide reviews for {domain.removeprefix('www.')}", {"link": f"https://www.trustpilot.com/review/{domain}"})
             try:
@@ -487,8 +485,7 @@ class Reader:
             entry.update(name=info.get("name") or domain, rating=info.get("rating"), reviews=info.get("reviews"))
             if found["reviews"]:
                 return entry
-            empty = empty or entry
-        return empty
+        return None
 
     def searchers(self, place: Json, known: set[str]) -> dict[str, Callable[[], Awaitable[list[Json]]]]:
         """One search per site worth reading for this kind of business, minus the sites already `known`."""

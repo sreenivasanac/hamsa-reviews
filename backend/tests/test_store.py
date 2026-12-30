@@ -113,3 +113,18 @@ def test_only_a_finished_job_opens_the_public_evidence(store):
     for stage in ("matching", "ready", "working", "error", "done"):
         store.save_job(job(stage, stage))
     assert [s for s in ("matching", "ready", "working", "error", "done") if store.evidence_run("P", s)] == ["done"]
+
+
+def test_from_env_preserves_explicit_treg_org_when_token_uses_cli(tmp_path, monkeypatch):
+    import json
+    from hamsa_backend.config import Settings
+
+    home = tmp_path / "home"
+    cfg = home / ".treg" / "config.json"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text(json.dumps({"token": "cli-tok", "active_org": "cli-org"}))
+    monkeypatch.setattr("hamsa_backend.config.Path.home", lambda: home)
+    monkeypatch.delenv("TREG_TOKEN", raising=False)
+    monkeypatch.setenv("TREG_ORG", "chosen-org")
+    s = Settings.from_env()
+    assert (s.treg_token, s.treg_org) == ("cli-tok", "chosen-org")

@@ -217,7 +217,7 @@ class System1:
                     return None  # the run is ending: no more billed calls
                 try:
                     scores = parse_scores(await self.ask(state, questions(self.provider, bool(images)), images))
-                except (HttpFailure, KeyError, TypeError, ValueError) as e:
+                except (HttpFailure, KeyError, TypeError, ValueError, AttributeError) as e:
                     failed += 1
                     status = getattr(e, "status", None)
                     if status in (401, 402, 403) or failed > allowed:
@@ -239,7 +239,7 @@ class System1:
             async with gate:
                 try:
                     return _noul((await self.ask({"business": business, "reddit_post": post}, RELEVANCE_QUESTIONS))["is_about_this_business"])
-                except (HttpFailure, KeyError, TypeError, ValueError):
+                except (HttpFailure, KeyError, TypeError, ValueError, AttributeError):
                     return None
 
         return await gather_or_cancel([one(p) for p in posts])

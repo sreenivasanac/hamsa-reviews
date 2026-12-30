@@ -114,3 +114,15 @@ async def test_one_quote_never_prices_a_run_as_a_refocus(api):
     assert (await api.post("/api/estimate", {"job": job["job_id"], "place_key": HOTEL})).status_code == 404  # not a finished run
     refused = await api.start(job, place_key=HOTEL)
     assert refused.status_code == 422 and refused.json()["fields"] == ["place_key"]
+
+
+async def test_run_never_reads_more_reviews_than_quoted_count(api, app, world):
+    job = await api.ready(pick={"id": HOTEL})
+    world.google_total = 1200
+    live = app.state.jobs.get(job["job_id"])
+    for s in live.row["sources"]:
+        if s["source"] == "google":
+            s["reviews"] = 40
+    app.state.store.save_job(live.row)
+    done = await api.run(job, sources=[{"source": "google", "id": HOTEL}], per_site=500)
+    assert done["result"]["numbers"]["reviews_total"] <= 40

@@ -356,7 +356,11 @@ class JobManager:
                 ticks[e["source"]] = (done, total)
                 live.progress(sum(d for d, _ in ticks.values()), sum(t for _, t in ticks.values()))
             try:
-                got = await self.reader.read(e, cap, tick)
+                quoted = e.get("reviews")
+                entry_cap = min(cap, quoted) if isinstance(quoted, int) and not isinstance(quoted, bool) and quoted >= 0 else cap
+                if entry_cap == 0:
+                    return {"info": {}, "reviews": [], "warnings": [], "blend_applied": False, "complete": True, "exhausted": True}
+                got = await self.reader.read(e, entry_cap, tick)
             except (SourceFetchError, DailyCapExceeded) as problem:
                 problems.append(problem)
                 return None

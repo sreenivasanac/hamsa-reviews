@@ -35,11 +35,27 @@ UNAVAILABLE = ("This Pangram key cannot open the earlier check: it belongs to an
 REFUSED = (400, 401, 402, 403, 413, 422, 429)
 FINISHED = ("succeeded", "failed", "partial")
 STOPPED = "Pangram stopped answering, so this brief was written without it. Run again to use the check you already paid for."
-RESULT_FIELDS = ("prediction_short", "fraction_ai", "fraction_ai_assisted", "fraction_human")
+RESULT_FIELDS = ("prediction_short", "headline", "prediction", "fraction_ai", "fraction_ai_assisted", "fraction_human")
+UNSURE_CONFIDENCE = ("Low", "Medium")
+UNSURE_WORDS = ("possibly", "short")  # Pangram's own wording for a result it is not sure of
+SHORT_TEXT_CAVEAT = "Pangram is less certain about this text: it is short, or Pangram did not report high confidence."
 
 
 def default_factory(key: str) -> Pangram:
     return Pangram(api_key=key)
+
+
+def _kept(result: dict[str, Any]) -> dict[str, Any]:
+    """What is stored of one result: Pangram's own labels, shares and confidences, without the text it repeats."""
+    return {**{k: result.get(k) for k in RESULT_FIELDS}, "window_confidences": [w.get("confidence") for w in result.get("windows") or []]}
+
+
+def described(result: dict[str, Any], word_count: int) -> dict[str, Any]:
+    """A result with its word count and, where Pangram is unsure or the text is short, a plain note saying so. Nothing is judged here."""
+    said = f"{result.get('prediction_short') or ''} {result.get('headline') or ''}".casefold()
+    unsure = (word_count < c.PANGRAM_SHORT_WORDS or any(x in UNSURE_CONFIDENCE for x in result.get("window_confidences") or [])
+              or any(w in said for w in UNSURE_WORDS))
+    return {**result, "word_count": word_count, **({"short_text_caveat": SHORT_TEXT_CAVEAT} if unsure else {})}
 
 
 class ReceiptUnavailable(Exception):
@@ -116,7 +132,8 @@ class PangramCheck:
         found = self.store.pangram_cached(list(hashes.values()), c.PANGRAM_MODEL)
         if resumed and (missing := len(set(hashes.values()) - found.keys())) and not warnings:
             warnings.append(f"Pangram's earlier check was reused; {missing} long reviews were not part of it.")
-        return {rid: found[h] for rid, h in hashes.items() if h in found}, warnings
+        counts = {r["id"]: words(r) for r in reviews}
+        return {rid: described(found[h], counts[rid]) for rid, h in hashes.items() if h in found}, warnings
 
     @staticmethod
     def _affordable(reviews: list[dict[str, Any]], hashes: dict[str, str], known: dict[str, Any], budget_usd: float) -> tuple[list[dict[str, str]], int, int]:
@@ -191,7 +208,7 @@ class PangramCheck:
                 self.store.finish_pangram(self.token_hash, "failed")
                 return ["Pangram could not check these reviews, so this brief was written without it."]
             got = await _call(self.client.get_bulk_results, bulk_id)
-            results = {i["id"]: {k: i["result"].get(k) for k in RESULT_FIELDS} for i in got["items"] if i.get("result")}
+            results = {i["id"]: _kept(i["result"]) for i in got["items"] if i.get("result")}
             slots = max(sent, total, int(got.get("total_items") or 0), len(got["items"]) + len(got.get("failed_items") or []))
         except (ProviderError, KeyError, TypeError, ValueError) as e:
             if getattr(e, "upstream_status", None) == 404:

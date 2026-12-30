@@ -80,3 +80,29 @@ async def test_a_restart_ends_the_run_and_keeps_the_briefs(world, settings, pang
         found = (await client.get(f"/api/job/{job['job_id']}")).json()
         assert found["stage"] == "error" and "restarted" in found["error"]
         assert (await client.get(f"/api/result/{GLASS}")).json() == kept["result"]
+
+
+async def test_cited_reviews_are_found_on_any_page_of_the_public_brief(api):
+    await api.run(await api.ready(pick={"id": HOTEL}))
+    oldest = (await api.get(f"/api/result/{HOTEL}/reviews", sort="oldest", page_size=2)).json()["results"]
+    first_page = (await api.get(f"/api/result/{HOTEL}/reviews")).json()["results"]
+    ids = [r["id"] for r in oldest]
+    assert not set(ids) & {r["id"] for r in first_page}  # far past page 1
+    found = (await api.get(f"/api/result/{HOTEL}/reviews", ids=",".join([*ids, ids[0], "google:not-here", ""]))).json()
+    assert found["total"] == 2 and {r["id"] for r in found["results"]} == set(ids)
+
+
+async def test_cited_reviews_of_a_private_run_come_from_that_run(api):
+    done = await api.run(await api.ready(pick={"id": HOTEL}), visit_purpose="a weekend stay")
+    cited = done["focused_brief"]["problems_to_watch"][0]["supporting_review_ids"]
+    found = (await api.get(f"/api/result/{HOTEL}/reviews", ids=",".join(cited), job=done["job_id"])).json()
+    assert {r["id"] for r in found["results"]} == set(cited)
+    assert (await api.get(f"/api/result/{HOTEL}/reviews", ids=",".join(cited), job="another-job")).status_code == 404
+
+
+async def test_a_list_of_ids_is_bounded(api):
+    await api.run(await api.ready(pick={"id": HOTEL}))
+    fifty = ",".join(f"google:{n}" for n in range(50))
+    assert (await api.get(f"/api/result/{HOTEL}/reviews", ids=fifty)).status_code == 200
+    for bad in (fifty + ",google:50", "x" * 2_001, "y" * 121, ",", ""):
+        assert (await api.get(f"/api/result/{HOTEL}/reviews", ids=bad)).status_code == 422

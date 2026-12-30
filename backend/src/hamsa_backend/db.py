@@ -271,7 +271,7 @@ class Store:
         return [self._review(r) for r in self._all("SELECT * FROM reviews WHERE place_key = ? AND run_id = ? ORDER BY date DESC, review_id", (place_key, run_id))]
 
     def list_reviews(self, place_key: str, run_id: str = "", *, verdict: str | None = None, source: str | None = None, stars: int | None = None,
-                     has_photos: bool | None = None, fetch_bucket: str | None = None, q: str = "", sort: str = "newest",
+                     has_photos: bool | None = None, fetch_bucket: str | None = None, q: str = "", review_ids: list[str] | None = None, sort: str = "newest",
                      page: int = 1, page_size: int = 20) -> dict[str, Any] | None:
         """One page of the reviews one run read, or None when nothing is stored for it. `verdict=genuine` covers both genuine tags."""
         if self._one("SELECT 1 FROM reviews WHERE place_key = ? AND run_id = ? LIMIT 1", (place_key, run_id)) is None:
@@ -291,6 +291,9 @@ class Store:
         if q:
             where.append("(text LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\')")
             args += [_like(q)] * 2
+        if review_ids:
+            where.append(f"review_id IN ({','.join('?' * len(review_ids))})")
+            args += review_ids
         clause = " AND ".join(where)
         total = self._one(f"SELECT COUNT(*) AS n FROM reviews WHERE {clause}", args)["n"]
         rows = self._all(f"SELECT * FROM reviews WHERE {clause} ORDER BY {REVIEW_SORTS[sort]}, review_id LIMIT ? OFFSET ?",

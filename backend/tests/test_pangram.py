@@ -1,11 +1,12 @@
 import asyncio
+import json
 import sqlite3
 
 import pytest
 from pangram import Pangram
 
 from hamsa_backend.errors import ProviderError, UserError
-from hamsa_backend.pangram_client import PangramCheck, content_hash, resume_token
+from hamsa_backend.pangram_client import PangramCheck, content_hash, described, resume_token
 
 from .fakes import HOTEL, FakePangram, bulk_error
 from .helpers import review
@@ -281,3 +282,36 @@ async def test_two_runs_cannot_use_one_token_at_once(api, world, pangram):
     assert (await api.wait(first["job_id"], "done", "error"))["stage"] == "done"
     assert (await api.start(second, use_pangram=True, pangram_resume_token=started["pangram_resume_token"])).status_code == 200
     await api.wait(second["job_id"], "done", "error")
+
+
+def result_for(words, **verdict):
+    return described({"prediction_short": "AI", "headline": "AI Generated", "prediction": "p", "fraction_ai": 1.0, "fraction_ai_assisted": 0.0,
+                      "fraction_human": 0.0, "window_confidences": ["High"], **verdict}, words)
+
+
+@pytest.mark.parametrize("words,verdict,caveat", [
+    (150, {}, False),
+    (149, {}, True),
+    (400, {"window_confidences": ["High", "Medium"]}, True),
+    (400, {"window_confidences": ["Low"]}, True),
+    (400, {"headline": "Possibly AI Generated"}, True),
+    (400, {"prediction_short": "Possibly human"}, True),
+    (400, {"window_confidences": None}, False),
+])
+def test_a_short_or_unsure_check_says_so(words, verdict, caveat):
+    found = result_for(words, **verdict)
+    assert found["word_count"] == words and bool(found.get("short_text_caveat")) is caveat
+    assert found["fraction_ai"] == 1.0  # the caveat is told beside the result and never changes it
+
+
+async def test_the_judge_reads_the_whole_check_and_its_caveat(api, world, pangram):
+    long = "Visit: the front desk moved us twice and the room smelled of paint, " * 5  # 65 words
+    world.body = lambda i, stars: long
+    pangram.verdict = {"prediction_short": "Mixed", "headline": "Possibly AI-Assisted", "fraction_ai_assisted": 0.6,
+                       "windows": [{"text": "secret window text", "label": "AI-Assisted", "confidence": "Medium", "word_count": 65}]}
+    done = await api.run(await api.ready(pick={"id": HOTEL}), use_pangram=True)
+    assert done["stage"] == "done"
+    asked = [json.loads(r.content)["state"] for r in world.requests if r.url.path.endswith("/systemone")]
+    seen = next(s["ai_text_detector"] for s in asked if "ai_text_detector" in s)
+    assert (seen["headline"], seen["window_confidences"], seen["word_count"], seen["fraction_ai_assisted"]) == ("Possibly AI-Assisted", ["Medium"], 65, 0.6)
+    assert "less certain" in seen["short_text_caveat"] and "secret window text" not in json.dumps(asked)

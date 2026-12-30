@@ -71,3 +71,18 @@ async def test_a_slow_listener_loses_progress_but_not_the_ending(app, api):
     live.publish("done", {})
     seen = [name async for name, _ in stream]
     assert len(seen) == 256 and seen[-1] == "done"
+
+
+async def test_a_quiet_stream_is_kept_alive(api, app, world, monkeypatch):
+    """Cloudflare drops a stream that is silent for 100 seconds, and writing a brief can take longer than that."""
+    monkeypatch.setattr("fastapi.routing._PING_INTERVAL", 0.05)
+    world.gate = asyncio.Event()
+    job = await api.ready(pick={"id": HOTEL})
+    await api.start(job)
+    reading = asyncio.create_task(api.get(f"/api/job/{job['job_id']}/events"))
+    async with asyncio.timeout(5):
+        while not world.verdict_requests:
+            await asyncio.sleep(0.001)
+    await asyncio.sleep(0.2)
+    world.gate.set()
+    assert (await reading).text.count(": ping") >= 2

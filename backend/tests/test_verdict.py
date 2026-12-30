@@ -239,7 +239,7 @@ async def test_an_incomplete_first_draft_is_not_published_either(api, world):
 
 @pytest.mark.parametrize("answers,brief_expected", [(["lost", "good"], True), (["lost", "bad"], False), (["bad", "lost"], False), (["lost", "lost"], False)])
 async def test_no_more_requests_are_sent_than_the_price_covers(world, answers, brief_expected):
-    left, model, write_brief = list(answers), world.model, world.write
+    left, model = list(answers), world.model
 
     async def flaky(request, host, path):
         answer = left.pop(0) if left else "good"

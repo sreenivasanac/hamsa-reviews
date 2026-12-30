@@ -1,6 +1,7 @@
 """System-1 decision models: they judge every review and every Reddit hit, on the visitor's key.
 
-The prompts are the Phase 1 calibrated ones (docs/phase1_experiments.md); changing them invalidates those numbers.
+The prompts are the Phase 1 calibrated ones (docs/phase1_experiments.md) plus the later sentences on `ai_text_detector`, which
+only bear on runs with Pangram. Changing anything else invalidates those numbers.
 """
 from __future__ import annotations
 
@@ -65,7 +66,10 @@ GUIDANCE = (
     "Google Maps does neither. Never doubt a review just because a dealership sells used cars of other brands. "
     "Use forensic timing/burst/10-minute-cluster/co-review-overlap facts carefully: they strengthen suspicion or "
     "solicitation hypotheses, rather than automatically condemning a detailed first-hand review. "
-    "Clusters are expected where `volume_scope` is national_brand, and shared places are often everyday local hubs."
+    "Clusters are expected where `volume_scope` is national_brand, and shared places are often everyday local hubs. "
+    "Real customers sometimes polish an authentic first-hand visit or a 1-star complaint with AI, so an AI result in `ai_text_detector` "
+    "alone never disqualifies a review that tells a concrete first-hand experience; it counts for less still when `short_text_caveat` "
+    "is present or `window_confidences` are not High."
 )
 WEIGHT_CRITERIA = [
     "Should not count (0): fabricated, coordinated manipulation, paid bot, or purely AI-generated filler",

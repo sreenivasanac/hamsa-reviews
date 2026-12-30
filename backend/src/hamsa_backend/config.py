@@ -7,6 +7,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 APP_NAME = "Hamsa Reviews"
+SITE_URL = "https://reviews.pragnyalabs.com"
+SITE_TITLE = "Hamsa Reviews: see what real customers ran into"
+SITE_DESCRIPTION = "Look up a local business and read what its genuine reviews warn about, the rating they support and what to ask before you commit."
 SCHEMA_VERSION = 3
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -156,6 +159,7 @@ IMAGES_PER_REVIEW = 2
 SCORING_TRIES = 6
 MAX_UNSCORED_SHARE = 0.10  # more failed reviews than this and the run stops instead of skewing the numbers
 PANGRAM_MIN_WORDS = 50
+PANGRAM_SHORT_WORDS = 150  # Pangram itself calls its verdict on a shorter text less certain
 PANGRAM_BUDGET_MARGIN = 1.25  # stops at this multiple of the estimate the visitor saw
 PANGRAM_POLL_SECONDS, PANGRAM_TIMEOUT_SECONDS = 2.0, 1_800
 GENUINE_VERDICTS = ("genuine_detailed", "genuine_brief")
@@ -166,6 +170,7 @@ MIN_QUESTIONS, MAX_QUESTIONS, MAX_PROBLEMS = 3, 6, 8
 
 # --- jobs and HTTP --------------------------------------------------------------
 MAX_ACTIVE_JOBS = 4
+MAX_REVIEW_ID_FILTER, MAX_REVIEW_ID_CHARS = 50, 120  # the reviews behind one claim of a brief
 EVENT_QUEUE_SIZE = 256
 JOB_TTL_SECONDS = 3 * 3600
 MAX_BODY_BYTES = 32_768
@@ -182,6 +187,7 @@ class Settings:
 
     data_dir: Path = REPO_ROOT / "data"
     db_path: Path | None = None
+    frontend_dist: Path = REPO_ROOT / "frontend" / "dist"
     treg_token: str | None = field(default=None, repr=False)
     treg_org: str | None = None
     places_key: str | None = field(default=None, repr=False)

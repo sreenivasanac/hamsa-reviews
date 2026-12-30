@@ -188,7 +188,9 @@ async def _collect(get_page: Callable[[Any, int, int], Awaitable[Page]], target_
             fresh = _usable(page, known, first=cursor is None)
         except (SourceFetchError, DailyCapExceeded, *BAD_SHAPE) as e:
             if not known:
-                raise SourceFetchError("The review page could not be read.") if isinstance(e, BAD_SHAPE) else e
+                if isinstance(e, BAD_SHAPE):
+                    raise SourceFetchError("The review page could not be read.") from None
+                raise
             out.partial = True
             break
         if cursor is None:

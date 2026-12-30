@@ -1,5 +1,4 @@
 # Virtual uv workspace root: `uv run pytest` works from here and from backend/, sharing one uv.lock.
-# Legacy v1 (server.py, sources.py, pipeline.py) is stdlib-only and needs none of this.
 [tool.uv.workspace]
 members = ["backend"]
 
@@ -18,3 +17,11 @@ testpaths = ["backend/tests"]
 pythonpath = ["backend"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+
+# `uvx ruff check backend`: real mistakes only, no style rules
+[tool.ruff.lint]
+select = ["F", "B", "E9", "ASYNC"]
+ignore = ["ASYNC109"]  # our `timeout` arguments are handed to httpx, which enforces them per phase of a request
+
+[tool.ruff.lint.per-file-ignores]
+"backend/tests/*" = ["ASYNC110"]  # tests wait for a fake to be called, which has no event to await

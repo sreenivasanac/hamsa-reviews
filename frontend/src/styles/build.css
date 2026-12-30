@@ -41,7 +41,10 @@
 
   .cav blockquote { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
   .rev .title { font-weight: 700; }
-  .rev .reply { margin-top: 12px; padding: 12px 14px; border-radius: 8px; background: var(--ground); font-size: 15px; }
+  .rev .reply { margin-top: 12px; border-radius: 8px; background: var(--ground); font-size: 15px; }
+  /* the padding is on the summary, not the box around it, so all of the closed box can be tapped */
+  .rev .reply summary { padding: 12px 14px; cursor: pointer; }
+  .rev .reply p { padding: 0 14px 12px; }
   .rev .who:not(button) { color: var(--ink); text-decoration: none; cursor: auto; display: inline-flex; align-items: center; }
   .rows > li { padding: 16px 0; border-top: 1px solid var(--line); }
 
@@ -84,8 +87,8 @@
   @media (width <= 640px) { .under { flex-direction: column; } }
   .band .btn.plain { border-color: transparent; }
   .rate dd a { text-decoration: underline; text-underline-offset: .18em; text-decoration-thickness: 1px; }
-  /* a full finger's height without moving the lines around it */
-  .rate dd a, .rev .meta a { display: inline-block; padding-block: 11px; margin-block: -11px; }
+  /* a full finger's height and width, down to a one-digit count, without moving the text around it */
+  .rate dd a, .rev .meta a { display: inline-block; padding: 11px 19px; margin: -11px -19px; }
 }
 
 @layer components {

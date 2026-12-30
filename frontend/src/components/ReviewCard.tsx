@@ -86,7 +86,7 @@ export function ReviewCard({ review: r, job, onReviewer }: { review: Review; job
         {r.title && <p className="title">{r.title}</p>}
         <p className="whitespace-pre-line">{text ? (cut ? `${text.slice(0, LONG).trimEnd()}… ` : text) : <span className="muted">Stars only, no text</span>}{cut && <button type="button" className="linkish" onClick={() => setWhole(true)}>Read it all</button>}</p>
         {!!photos.length && <div className="th">{photos.map((p, i) => <PhotoThumb key={p.photo_id} id={p.photo_id} alt={`Photo by ${name}`} onOpen={() => setPhoto(i)} />)}</div>}
-        {r.owner_reply?.text && <details className="reply"><summary>Reply from the business{day(r.owner_reply.date) && `, ${day(r.owner_reply.date)}`}</summary><p className="mt-2 whitespace-pre-line">{r.owner_reply.text}</p></details>}
+        {r.owner_reply?.text && <details className="reply"><summary>Reply from the business{day(r.owner_reply.date) && `, ${day(r.owner_reply.date)}`}</summary><p className="whitespace-pre-line">{r.owner_reply.text}</p></details>}
       </div>
       <div className="jd">
         <button type="button" className="tag" ref={tag} aria-expanded={!!why} aria-controls={why ? whyId : undefined} onPointerEnter={hover} onPointerLeave={hover} onClick={() => { clearTimeout(timer.current); if (why === "pinned") close(); else setWhy("pinned"); }}>{REVIEW_LABELS[r.verdict]}<Info size={16} aria-hidden /></button>

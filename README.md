@@ -36,6 +36,19 @@ uv run python server.py            # http://127.0.0.1:8040
 
 Locally the fetch uses the signed-in `treg` CLI's token.
 
+## v2 backend (in progress, not live yet)
+
+`backend/` is the server for the next version, which writes a pre-visit decision brief. It is a FastAPI app with an SQLite store and live progress events, and it has no web page yet. The live site still runs the files above.
+
+```bash
+uv run pytest                                              # no network, no cost
+cd backend
+uv run uvicorn tests.fake_app:app --port 18040             # full flow over fake review sites and models
+uv run uvicorn hamsa_backend.app:app --port 8041           # the real server; API docs at /docs
+```
+
+The real server reads `TREG_TOKEN`, `GOOGLE_PLACES_API_KEY` and the two daily caps from the environment or `.env`, and falls back to the signed-in `treg` CLI. It keeps its database and photo copies in `data/`; set `HAMSA_DATA_DIR` to use another folder.
+
 ## Deploy
 
 ```bash

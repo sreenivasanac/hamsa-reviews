@@ -1,0 +1,161 @@
+"""Optional Pangram 4.2 bulk check of long reviews, on the visitor's own Pangram credit.
+
+A bulk job is paid when it is submitted. Its receipt is therefore stored before the first poll, under the hash of a resume
+token only that visitor holds, so an interrupted run picks the same job up instead of paying twice. Finished scores are
+cached per review text and shared: they reveal nothing about whose key paid.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import secrets
+import time
+from collections.abc import Callable
+from decimal import Decimal, InvalidOperation
+from typing import Any
+
+from pangram import Pangram
+
+from . import config as c
+from .db import Store
+from .errors import ProviderError, UserError
+from .estimator import pangram_units, words
+from .system1 import provider_message
+
+Factory = Callable[[str], Any]
+POLL_TRIES = 4  # a paid job outlives a few dropped polls
+FINISHED = ("succeeded", "failed", "partial")
+RESULT_FIELDS = ("prediction_short", "fraction_ai", "fraction_ai_assisted", "fraction_human")
+
+
+def default_factory(key: str) -> Pangram:
+    return Pangram(api_key=key)
+
+
+def content_hash(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+async def _call(method: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """One blocking SDK call off the event loop. The SDK's own error text can quote the request, so it is dropped."""
+    try:
+        return await asyncio.to_thread(method, *args, **kwargs)
+    except Exception as e:  # noqa: BLE001 - the SDK raises ValueError, requests errors and its own types
+        status = getattr(e, "status_code", None)
+        problem = ProviderError(provider_message("pangram", status))
+        problem.upstream_status = status
+        raise problem from None
+
+
+async def balance(client: Any) -> Decimal:
+    """Live API credit in USD; also the cheapest check that a key works."""
+    found = await _call(client.get_balance)
+    try:
+        return Decimal(str(found["available_balance_usd"]))
+    except (KeyError, TypeError, InvalidOperation):
+        raise ProviderError(provider_message("pangram", None)) from None
+
+
+def _receipt_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def resume_token(store: Store, supplied: str | None) -> str:
+    """The visitor's token while its job is still open or was never submitted, otherwise a new one."""
+    if supplied and len(supplied) >= 32:
+        receipt = store.pangram_receipt(_receipt_hash(supplied))
+        if receipt is None or receipt["status"] == "submitted":
+            return supplied
+    return secrets.token_urlsafe(32)
+
+
+class PangramCheck:
+    def __init__(self, store: Store, client: Any, token: str, poll_seconds: float, timeout: float = c.PANGRAM_TIMEOUT_SECONDS) -> None:
+        self.store, self.client, self.poll_seconds, self.timeout = store, client, poll_seconds, timeout
+        self.token_hash = _receipt_hash(token)
+
+    async def run(self, reviews: list[dict[str, Any]], budget_usd: float, job_id: str, place_key: str,
+                  progress: Callable[[int, int], None]) -> tuple[dict[str, dict[str, Any]], list[str]]:
+        """({review id: detector result}, warnings) for reviews of 50 words or more."""
+        warnings: list[str] = []
+        hashes = {r["id"]: content_hash(r["text"]) for r in reviews if words(r) >= c.PANGRAM_MIN_WORDS}
+        receipt = self.store.pangram_receipt(self.token_hash)
+        if receipt and receipt["status"] == "submitted":
+            warnings += await self._finish(receipt["bulk_id"], receipt["content_hash"], progress)
+        else:
+            known = self.store.pangram_cached(list(hashes.values()), c.PANGRAM_MODEL)
+            items, units, skipped = self._affordable(reviews, hashes, known, budget_usd)
+            if skipped:
+                warnings.append(f"Pangram stopped at the price you were shown; {skipped} long reviews were not checked.")
+            if items:
+                warnings += await self._submit(items, units, job_id, place_key, progress)
+        found = self.store.pangram_cached(list(hashes.values()), c.PANGRAM_MODEL)
+        if receipt and (missing := len(set(hashes.values()) - found.keys())) and not warnings:
+            warnings.append(f"Pangram's earlier check was reused; {missing} long reviews were not part of it.")
+        return {rid: found[h] for rid, h in hashes.items() if h in found}, warnings
+
+    @staticmethod
+    def _affordable(reviews: list[dict[str, Any]], hashes: dict[str, str], known: dict[str, Any], budget_usd: float) -> tuple[list[dict[str, str]], int, int]:
+        """(items to submit, their billed units, reviews left out), newest first, inside the budget."""
+        items, units, skipped, seen = [], 0, 0, set(known)
+        for r in sorted(reviews, key=lambda r: r["date"], reverse=True):
+            h = hashes.get(r["id"])
+            if not h or h in seen:
+                continue
+            seen.add(h)
+            if (units + pangram_units(r)) * c.PANGRAM_USD_PER_UNIT > budget_usd + 1e-9:
+                skipped += 1
+                continue
+            units += pangram_units(r)
+            items.append({"id": h, "text": r["text"]})
+        return items, units, skipped
+
+    async def _submit(self, items: list[dict[str, str]], units: int, job_id: str, place_key: str, progress: Callable[[int, int], None]) -> list[str]:
+        price = Decimal(units) * Decimal(str(c.PANGRAM_USD_PER_UNIT))
+        available = await balance(self.client)
+        if available < price:
+            raise UserError(f"Your Pangram API credit is ${available:.2f}, and checking these reviews needs ${price:.2f}. "
+                            "Add API credit (website credits do not count) or run without Pangram.")
+        batch = content_hash("\n".join(sorted(i["id"] for i in items)))
+        key = hashlib.sha256(f"{batch}:{self.token_hash}".encode()).hexdigest()[:32]
+        sent = await _call(self.client.submit_bulk, items=items, model=c.PANGRAM_MODEL, idempotency_key=key)
+        if not isinstance(sent, dict) or not sent.get("bulk_id"):
+            raise ProviderError(provider_message("pangram", None))
+        self.store.save_pangram_receipt({
+            "resume_token_hash": self.token_hash, "bulk_id": sent["bulk_id"], "idempotency_key": key, "job_id": job_id,
+            "place_key": place_key, "content_hash": batch, "model": c.PANGRAM_MODEL, "units": units})
+        return await self._finish(sent["bulk_id"], batch, progress)
+
+    async def _finish(self, bulk_id: str, batch: str, progress: Callable[[int, int], None]) -> list[str]:
+        """Wait for a submitted job and cache its scores. A job that is merely slow keeps its receipt open."""
+        deadline, misses = time.monotonic() + self.timeout, 0
+        try:
+            while True:
+                try:
+                    status, misses = await _call(self.client.get_bulk_status, bulk_id), 0
+                except ProviderError as e:
+                    if e.upstream_status == 404:  # not a job of this Pangram account: let the next run submit its own
+                        self.store.finish_pangram(self.token_hash, "failed")
+                        raise
+                    misses += 1
+                    if misses >= POLL_TRIES:
+                        raise
+                    await asyncio.sleep(self.poll_seconds)
+                    continue
+                total = int(status.get("total_items") or 0)
+                progress(int(status.get("completed_items") or 0), total)
+                if status["status"] in FINISHED:
+                    break
+                if time.monotonic() >= deadline:
+                    return ["Pangram has not finished yet, so this brief was written without it. Run again to use the check you already paid for."]
+                await asyncio.sleep(self.poll_seconds)
+            if status["status"] == "failed":
+                self.store.finish_pangram(self.token_hash, "failed")
+                return ["Pangram could not check these reviews, so this brief was written without it."]
+            got = await _call(self.client.get_bulk_results, bulk_id)
+            results = {i["id"]: {k: i["result"].get(k) for k in RESULT_FIELDS} for i in got["items"] if i.get("result")}
+        except (ProviderError, KeyError, TypeError, ValueError):
+            return ["Pangram stopped answering, so this brief was written without it. Run again to use the check you already paid for."]
+        self.store.finish_pangram(self.token_hash, "completed", c.PANGRAM_MODEL, results)
+        lost = len(got["items"]) - len(results)
+        return [f"Pangram could not read {lost} of the long reviews."] if lost else []

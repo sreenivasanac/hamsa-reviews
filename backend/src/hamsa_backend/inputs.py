@@ -14,7 +14,7 @@ import httpx
 
 from . import config as c
 from .db import Store
-from .errors import SourceFetchError, UserError
+from .errors import EmptyListing, SourceFetchError, UserError
 from .sources import Json, Reader, Upstream, candidate, digits, host_of
 
 PLACE_ID = re.compile(r"ChIJ[A-Za-z0-9_-]{10,200}")
@@ -250,8 +250,8 @@ class Finder:
         bare = pasted.id.removeprefix("www.")
         try:
             entry = await self.reader.trustpilot_listing(pasted.id, f"www.{bare}" if pasted.id == bare else bare)
-        except SourceFetchError:
-            entry = None
+        except SourceFetchError as e:
+            raise self._unread("trustpilot", e) from None
         if not entry:
             raise self._no_reviews("trustpilot")
         return {"name": entry["name"], "website": f"https://{entry['id']}", "link": entry["link"]}, entry
@@ -259,8 +259,15 @@ class Finder:
     async def _probe(self, entry: Json) -> Json:
         try:
             return (await self.reader.probe(entry))["info"]
-        except SourceFetchError:
-            raise self._no_reviews(entry["source"]) from None
+        except SourceFetchError as e:
+            raise self._unread(entry["source"], e) from None
+
+    @classmethod
+    def _unread(cls, source: str, problem: SourceFetchError) -> UserError:
+        """A failed read must not be described as a listing without reviews."""
+        if isinstance(problem, EmptyListing):
+            return cls._no_reviews(source)
+        return UserError(f"{c.SOURCES[source]} could not be read just now. Check the link and try again, or search for the business by name.", 502)
 
     @staticmethod
     def _no_reviews(source: str) -> UserError:

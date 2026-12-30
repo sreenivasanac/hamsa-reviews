@@ -22,8 +22,12 @@ def photo_id_for(url: str) -> str:
 
 def check_photo_url(url: str) -> str:
     """The url, if it is a review site's own image host. Anything else could point at an internal address."""
-    parts = urlsplit(url)
-    if parts.scheme != "https" or parts.hostname not in c.PHOTO_HOSTS or parts.port or parts.username:
+    try:
+        parts = urlsplit(url)
+        allowed = parts.scheme == "https" and parts.hostname in c.PHOTO_HOSTS and not parts.port and not parts.username
+    except ValueError:  # a malformed host or port
+        allowed = False
+    if not allowed:
         raise UserError("That photo is not on a supported review site.")
     return url
 

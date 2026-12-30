@@ -75,6 +75,8 @@ async def check_key(client: httpx.AsyncClient, provider: str, key: str, retry_ba
     try:
         await request_json(client, "GET", f"{base}/models", headers=headers, tries=2, base=retry_base, timeout=20)
     except HttpFailure as e:
+        if provider == "openai" and e.status == 403:  # a restricted key may write briefs without being allowed to list models
+            return
         # Google answers a wrong key with 400
         raise UserError(provider_message(provider, 401 if provider == "gemini" and e.status == 400 else e.status)) from None
 
@@ -264,6 +266,10 @@ class JobManager:
         checks = {request.system1_provider: judge_key, request.verdict_provider: verdict_key}
         await asyncio.gather(*(check_key(self.client, p, k, base) for p, k in checks.items()), *([balance(pangram)] if pangram else []))
         self._startable(live)  # another request may have started it during the key checks
+        if pangram and request.pangram_resume_token and any(
+                j.row["stage"] == "working" and j.pangram_resume_token == request.pangram_resume_token for j in self.jobs.values()):
+            # one token holds one paid check: a second run would replace its receipt
+            raise UserError("Another run is still using this Pangram check. Wait for it to finish, then try again.", 409)
 
         google = next((e for e in entries if e["source"] == "google"), None)
         ident = live.row["ident"]

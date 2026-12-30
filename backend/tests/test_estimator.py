@@ -85,8 +85,9 @@ async def test_with_a_job_it_uses_the_listing_counts(api):
 def test_the_second_verdict_a_bad_answer_would_buy_is_in_the_price():
     got = price()
     line = got["providers"][1]
-    assert line["max_usd"] == pytest.approx(2 * line["usd"], abs=1e-4) and "once more" in line["note"]
-    assert got["max_total_usd"] == pytest.approx(got["total_usd"] + line["usd"], abs=2e-4)
+    longest = line["usd"] + (16_000 - 7_000) * 6e-6  # the limit every request carries, not the typical length
+    assert line["max_usd"] == pytest.approx(2 * longest, abs=2e-4) and "once more" in line["note"] and "cannot be limited" in line["note"]
+    assert got["max_total_usd"] == pytest.approx(got["total_usd"] - line["usd"] + line["max_usd"], abs=2e-4)
     assert price(use_pangram=True)["max_total_usd"] == pytest.approx(got["max_total_usd"] + 20, abs=2e-4)
 
 

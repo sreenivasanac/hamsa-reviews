@@ -40,10 +40,12 @@ async def test_every_provider_is_called_its_own_way(world, provider, model):
     if provider == "gemini":
         assert path == "/v1beta/models/gemini-3.8-flash:generateContent" and headers["x-goog-api-key"] == "k"
         assert body["generationConfig"]["responseMimeType"] == "application/json"
+        assert body["generationConfig"]["maxOutputTokens"] == 16_000
         assert "questions_to_ask" in body["generationConfig"]["responseJsonSchema"]["properties"]
     elif provider == "claude":
-        assert path == "/v1/messages" and headers["anthropic-version"] == "2023-06-01" and body["max_tokens"] >= 7_000
+        assert path == "/v1/messages" and headers["anthropic-version"] == "2023-06-01" and body["max_tokens"] == 16_000
     else:
+        assert body["max_completion_tokens"] == 16_000
         assert path == "/v1/chat/completions" and body["response_format"] == {"type": "json_object"} and headers["authorization"] == "Bearer k"
 
 

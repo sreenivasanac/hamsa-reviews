@@ -135,3 +135,12 @@ async def test_an_unusable_search_answer_is_an_error_and_not_remembered(api, wor
     assert (await api.get("/api/suggest", q="Safelite")).status_code == 502
     world.t_crawl4ai_google_serp_maps = real
     assert (await api.get("/api/suggest", q="Safelite")).json()["results"]
+
+
+async def test_a_failed_read_is_not_called_a_listing_without_reviews(api, world):
+    world.fail["crawl4ai.trustpilot.business.reviews"] = 503
+    r = await api.post("/api/place", {"q": "safelite.com"})
+    assert r.status_code == 502 and "could not be read" in r.json()["error"]
+    world.fail.clear()
+    r = await api.post("/api/place", {"q": "empty-company.com"})
+    assert r.status_code == 502 and "returned no reviews" in r.json()["error"]

@@ -85,6 +85,7 @@ class World:
         self.fail = {}  # endpoint -> status, or a function of its parameters returning a status or None
         self.photos_status = 200
         self.places_status = 200
+        self.models_status = 200  # listing models, the free check of a key
         self.google_total = 400
         self.redirects = {}
         self.relevant = lambda state: "Valencia" in state["reddit_post"]["title"] and "OFFTOPIC" not in json.dumps(state["reddit_post"])
@@ -254,7 +255,7 @@ class World:
         if not key or "wrong" in key:  # the real services quote the key back
             return httpx.Response(400 if host.startswith("generative") else 401, json={"error": f"Incorrect API key provided: {key}"})
         if request.method == "GET":
-            return httpx.Response(200, json={"data": []})
+            return httpx.Response(self.models_status, json={"data": []})
         body = json.loads(request.content)
         if path.endswith(("/systemone", "/decisions")):
             return self.decide(host, body)
@@ -318,6 +319,7 @@ class PangramAccount:
 
     def __init__(self, credit="50.00"):
         self.credit, self.jobs, self.submitted, self.outcome, self.on_poll = credit, {}, [], "succeeded", None
+        self.on_submit = None  # called once a submission is accepted and billed
         self.unreadable = 0  # how many of a job's texts fail
 
     def client(self, key):
@@ -346,9 +348,14 @@ class FakePangram:
 
     def submit_bulk(self, *, items, model, idempotency_key):
         assert model == "pangram-4.2" and all(set(i) == {"id", "text"} for i in items)
+        for n, (key, sent_key, sent) in enumerate(self.account.submitted, 1):
+            if (key, sent_key, sent) == (self.key, idempotency_key, items):  # the same key and body replay the original job
+                return {"bulk_id": f"bulk-{n}", "status": "queued", "total_items": len(items), "accepted_items": len(items), "failed_items": []}
         bulk_id = f"bulk-{len(self.account.jobs) + 1}"
         self.account.jobs[bulk_id] = (self.key, items)
         self.account.submitted.append((self.key, idempotency_key, items))
+        if self.account.on_submit:
+            self.account.on_submit()
         return {"bulk_id": bulk_id, "status": "queued", "total_items": len(items), "accepted_items": len(items), "failed_items": []}
 
     def _job(self, bulk_id):

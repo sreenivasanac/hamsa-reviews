@@ -1,6 +1,10 @@
 import logging
 
+import httpx
 import pytest
+
+from hamsa_backend.errors import UserError
+from hamsa_backend.jobs import check_key
 
 from .fakes import HOTEL
 
@@ -75,3 +79,13 @@ async def test_missing_keys_are_named(api):
     job = await api.ready(pick={"id": HOTEL})
     assert "Add your Jev key" in (await api.start(job, keys={"grok": "k"})).text
     assert "Add your Pangram key" in (await api.start(job, keys={"grok": "k", "jev": "k"}, use_pangram=True)).text
+
+
+async def test_an_openai_key_that_may_not_list_models_can_still_write(api, world):
+    world.models_status = 403
+    job = await api.ready(pick={"id": HOTEL})
+    assert (await api.start(job, verdict_provider="openai")).status_code == 400  # Jev's own 403 still stops the run
+    async with httpx.AsyncClient(transport=world.transport()) as client:
+        await check_key(client, "openai", "k", 0)
+        with pytest.raises(UserError):
+            await check_key(client, "openai", "wrong", 0)

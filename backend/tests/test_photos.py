@@ -49,7 +49,7 @@ async def test_unknown_and_malformed_photo_ids(api):
 
 @pytest.mark.parametrize("url", [
     "https://evil.example/x.png", "http://lh3.googleusercontent.com/x", "https://lh3.googleusercontent.com.evil.example/x", "https://127.0.0.1/x",
-    "https://lh3.googleusercontent.com:8443/x", "https://user@lh3.googleusercontent.com/x", "file:///etc/passwd", "https://169.254.169.254/latest"])
+    "https://lh3.googleusercontent.com:8443/x", "https://user@lh3.googleusercontent.com/x", "https://lh3.googleusercontent.com:bad/x", "https://[bad/x", "file:///etc/passwd", "https://169.254.169.254/latest"])
 def test_only_review_site_image_hosts(url):
     with pytest.raises(UserError) as e:
         check_photo_url(url)

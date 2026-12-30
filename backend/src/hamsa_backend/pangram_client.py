@@ -1,7 +1,8 @@
 """Optional Pangram 4.2 bulk check of long reviews, on the visitor's own Pangram credit.
 
-A bulk job is paid when it is submitted. Its receipt is therefore stored before the first poll, under the hash of a resume
-token only that visitor holds, so an interrupted run picks the same job up instead of paying twice. Finished scores are
+A bulk job is paid when it is submitted. Its receipt is therefore stored before it is sent ("pending") and again with the job's
+id before the first poll, under the hash of a resume token only that visitor holds, so an interrupted run picks the same job up
+instead of paying twice. Finished scores are
 cached per review text and shared: they reveal nothing about whose key paid.
 """
 from __future__ import annotations
@@ -28,8 +29,10 @@ POLL_TRIES = 4  # a paid job outlives a few dropped polls
 SDK_STATUS = re.compile(r"Error returned by API: \[(\d{3})\]")  # how the SDK's bulk calls report an HTTP status
 # A receipt is kept while its job may still be collected. "unavailable": the key last used could not open it.
 OPEN = ("submitted", "unavailable")
+PENDING = "pending"  # sent, but no answer arrived: Pangram returns the same job for the same key and texts
 UNAVAILABLE = ("This Pangram key cannot open the earlier check: it belongs to another account or has expired. This brief was written without it. "
                "Run again with the key that started it, or with this one to start a new check, which is billed again.")
+REFUSED = (400, 401, 402, 403, 413, 422, 429)
 FINISHED = ("succeeded", "failed", "partial")
 STOPPED = "Pangram stopped answering, so this brief was written without it. Run again to use the check you already paid for."
 RESULT_FIELDS = ("prediction_short", "fraction_ai", "fraction_ai_assisted", "fraction_human")
@@ -76,7 +79,7 @@ def resume_token(store: Store, supplied: str | None) -> str:
     """The visitor's token while its job is still open or was never submitted, otherwise a new one."""
     if supplied and len(supplied) >= 32:
         receipt = store.pangram_receipt(_receipt_hash(supplied))
-        if receipt is None or receipt["status"] in OPEN:
+        if receipt is None or receipt["status"] in (*OPEN, PENDING):
             return supplied
     return secrets.token_urlsafe(32)
 
@@ -109,7 +112,7 @@ class PangramCheck:
             if skipped:
                 warnings.append(f"Pangram stopped at the price you were shown; {skipped} long reviews were not checked.")
             if items:
-                warnings += await self._submit(items, units, job_id, place_key, progress, new_token=receipt is not None)
+                warnings += await self._submit(items, units, job_id, place_key, progress, receipt)
         found = self.store.pangram_cached(list(hashes.values()), c.PANGRAM_MODEL)
         if resumed and (missing := len(set(hashes.values()) - found.keys())) and not warnings:
             warnings.append(f"Pangram's earlier check was reused; {missing} long reviews were not part of it.")
@@ -132,24 +135,32 @@ class PangramCheck:
         return items, units, skipped
 
     async def _submit(self, items: list[dict[str, str]], units: int, job_id: str, place_key: str, progress: Callable[[int, int], None],
-                      new_token: bool = False) -> list[str]:
-        price = Decimal(units) * Decimal(str(c.PANGRAM_USD_PER_UNIT))
-        available = await balance(self.client)
-        if available < price:
-            raise UserError(f"Your Pangram API credit is ${available:.2f}, and checking these reviews needs ${price:.2f}. "
-                            "Add API credit (website credits do not count) or run without Pangram.")
-        if new_token:  # the token's receipt stays: the account that paid for that check can still collect it
+                      receipt: dict[str, Any] | None = None) -> list[str]:
+        batch = content_hash("\n".join(sorted(i["id"] for i in items)))
+        pending = bool(receipt and receipt["status"] == PENDING)
+        if not (pending and receipt["content_hash"] == batch):  # a repeat of an unanswered submission may already be paid for
+            price = Decimal(units) * Decimal(str(c.PANGRAM_USD_PER_UNIT))
+            available = await balance(self.client)
+            if available < price:
+                raise UserError(f"Your Pangram API credit is ${available:.2f}, and checking these reviews needs ${price:.2f}. "
+                                "Add API credit (website credits do not count) or run without Pangram.")
+        if receipt and not pending:  # the token's receipt stays: the account that paid for that check can still collect it
             token = secrets.token_urlsafe(32)
             self.token_hash = _receipt_hash(token)
             self.on_new_token(token)
-        batch = content_hash("\n".join(sorted(i["id"] for i in items)))
         key = hashlib.sha256(f"{batch}:{self.token_hash}".encode()).hexdigest()[:32]
-        sent = await _call(self.client.submit_bulk, items=items, model=c.PANGRAM_MODEL, idempotency_key=key)
+        row = {"resume_token_hash": self.token_hash, "bulk_id": "", "idempotency_key": key, "job_id": job_id,
+               "place_key": place_key, "content_hash": batch, "model": c.PANGRAM_MODEL, "units": units}
+        self.store.save_pangram_receipt(row, PENDING)
+        try:
+            sent = await _call(self.client.submit_bulk, items=items, model=c.PANGRAM_MODEL, idempotency_key=key)
+        except ProviderError as e:
+            if e.upstream_status in REFUSED:  # nothing was started, so the next run checks the credit again
+                self.store.finish_pangram(self.token_hash, "failed")
+            raise
         if not isinstance(sent, dict) or not sent.get("bulk_id"):
             raise ProviderError(provider_message("pangram", None))
-        self.store.save_pangram_receipt({
-            "resume_token_hash": self.token_hash, "bulk_id": sent["bulk_id"], "idempotency_key": key, "job_id": job_id,
-            "place_key": place_key, "content_hash": batch, "model": c.PANGRAM_MODEL, "units": units})
+        self.store.save_pangram_receipt({**row, "bulk_id": sent["bulk_id"]})
         try:
             return await self._finish(sent["bulk_id"], progress, len(items))
         except ReceiptUnavailable:  # paid a moment ago: keep the receipt open for the next run

@@ -41,18 +41,21 @@ def verdict_model(provider: str, model: str | None) -> str:
     return model
 
 
-def verdict_usd(provider: str, model: str, genuine_reviews: float, gemini_tier: str) -> float:
+def verdict_usd(provider: str, model: str, genuine_reviews: float, gemini_tier: str, output_tokens: int = c.VERDICT_OUTPUT_TOKENS) -> float:
     if provider == "gemini" and gemini_tier == "free":
         return 0.0
     price_in, price_out = c.VERDICT_PRICES[provider][model]
-    return ((c.VERDICT_BASE_TOKENS + genuine_reviews * c.VERDICT_TOKENS_PER_REVIEW) * price_in + c.VERDICT_OUTPUT_TOKENS * price_out) / 1e6
+    return ((c.VERDICT_BASE_TOKENS + genuine_reviews * c.VERDICT_TOKENS_PER_REVIEW) * price_in + output_tokens * price_out) / 1e6
 
 
 def verdict_line(provider: str, model: str, genuine_reviews: float, gemini_tier: str) -> dict[str, Any]:
     usd = verdict_usd(provider, model, genuine_reviews, gemini_tier)
-    return {"provider": provider, "model": model, "for": "writing the brief", "usd": usd, "max_usd": round(usd * c.VERDICT_ATTEMPTS, 4),
+    longest = verdict_usd(provider, model, genuine_reviews, gemini_tier, c.VERDICT_MAX_OUTPUT_TOKENS)
+    reasoning = (f" {c.PROVIDER_LABELS[provider]}'s own reasoning is billed too and cannot be limited, so a rare long one may pass it."
+                 if provider in c.VERDICT_UNCAPPED_REASONING else "")
+    return {"provider": provider, "model": model, "for": "writing the brief", "usd": usd, "max_usd": round(longest * c.VERDICT_ATTEMPTS, 4),
             "note": "An estimate from typical brief lengths. If the first answer is lost or cannot be used, it is asked for once more on your key; "
-                    "the maximum is the estimate for both requests, and no more are sent."}
+                    f"the maximum covers both requests at the longest answer allowed, and no more are sent.{reasoning}"}
 
 
 def _priced(providers: list[dict[str, Any]], **rest: Any) -> dict[str, Any]:

@@ -1,3 +1,4 @@
+import asyncio
 import sqlite3
 
 import pytest
@@ -238,3 +239,41 @@ async def test_a_run_that_starts_a_new_check_returns_its_new_token(api, app, wor
     second = await api.run(await api.ready(pick={"id": HOTEL}), pangram_resume_token=old, **options)
     assert second["stage"] == "done" and second["pangram_resume_token"] not in (None, old)
     assert app.state.store.pangram_receipt(content_hash(old))["bulk_id"] == "bulk-1"
+
+
+async def test_a_lost_submission_is_collected_even_when_it_used_up_the_credit(store, pangram):
+    def lose():
+        pangram.credit = "0.00"
+        raise ConnectionError("reply lost")
+
+    pangram.on_submit = lose
+    token = resume_token(store, None)
+    with pytest.raises(ProviderError):
+        await check(store, pangram, token=token)
+    pangram.on_submit = None
+    again, found, warnings = await check(store, pangram, token=token)
+    assert again == token and len(found) == 3 and warnings == [] and len(pangram.jobs) == 1
+
+
+async def test_a_refused_submission_checks_the_credit_again(store, pangram):
+    def refuse():
+        raise ValueError("Error returned by API: [402] no credit")
+
+    pangram.on_submit = refuse
+    with pytest.raises(ProviderError):
+        await check(store, pangram, token="t" * 40)
+    pangram.credit = "0.00"
+    with pytest.raises(UserError, match="API credit is"):
+        await check(store, pangram, token="t" * 40)
+
+
+async def test_two_runs_cannot_use_one_token_at_once(api, world, pangram):
+    first, second = await api.ready(pick={"id": HOTEL}), await api.ready(pick={"id": HOTEL})
+    world.gate = asyncio.Event()
+    started = (await api.start(first, use_pangram=True)).json()
+    refused = await api.start(second, use_pangram=True, pangram_resume_token=started["pangram_resume_token"])
+    assert refused.status_code == 409 and "Pangram check" in refused.json()["error"]
+    world.gate.set()
+    assert (await api.wait(first["job_id"], "done", "error"))["stage"] == "done"
+    assert (await api.start(second, use_pangram=True, pangram_resume_token=started["pangram_resume_token"])).status_code == 200
+    await api.wait(second["job_id"], "done", "error")

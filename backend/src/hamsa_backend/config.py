@@ -29,7 +29,6 @@ VERDICT_DEFAULTS = {
     "claude": "claude-sonnet-4-6",
 }
 ANTHROPIC_VERSION = "2023-06-01"
-CLAUDE_MAX_OUTPUT_TOKENS = 16_000
 PROVIDER_LABELS = {"jev": "Jev", "gemini": "Gemini", "grok": "Grok", "openai": "OpenAI", "claude": "Claude", "pangram": "Pangram"}
 
 # --- pricing: what a visitor's key is billed (USD) ------------------------------
@@ -53,7 +52,9 @@ GEMINI_PAID_SECONDS_PER_REVIEW = 0.06
 RELEVANCE_TOKENS_PER_POST = 700
 VERDICT_BASE_TOKENS = 8_000  # instructions, numbers and up to 5 Reddit threads
 VERDICT_TOKENS_PER_REVIEW = 175
-VERDICT_OUTPUT_TOKENS = 7_000  # reasoning included
+VERDICT_OUTPUT_TOKENS = 7_000  # typical, reasoning included
+VERDICT_MAX_OUTPUT_TOKENS = 16_000  # sent as the limit of every request, and priced into the shown maximum
+VERDICT_UNCAPPED_REASONING = {"grok"}  # xAI's limit covers the visible answer only
 VERDICT_SECONDS = 120
 VERDICT_ATTEMPTS = 2  # requests a brief may take on the visitor's key, whether an answer was lost or unusable
 VERDICT_TIMEOUT_SECONDS = 420

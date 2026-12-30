@@ -319,9 +319,9 @@ class Store:
         row = self._one("SELECT * FROM pangram_jobs WHERE resume_token_hash = ?", (token_hash,))
         return dict(row) if row else None
 
-    def save_pangram_receipt(self, row: dict[str, Any]) -> None:
+    def save_pangram_receipt(self, row: dict[str, Any], status: str = "submitted") -> None:
         now = time.time()
-        row = {**row, "status": "submitted", "created_at": now, "updated_at": now}
+        row = {**row, "status": status, "created_at": now, "updated_at": now}
         with self.write() as db:
             db.execute(f"INSERT OR REPLACE INTO pangram_jobs ({','.join(row)}) VALUES ({','.join('?' * len(row))})", list(row.values()))
 

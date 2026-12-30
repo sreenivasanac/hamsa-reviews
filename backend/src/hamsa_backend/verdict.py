@@ -102,14 +102,16 @@ async def ask(client: httpx.AsyncClient, provider: str, model: str, key: str, pr
     base = c.VERDICT_BASES[provider]
     if provider == "claude":
         url, headers = f"{base}/messages", {"x-api-key": key, "anthropic-version": c.ANTHROPIC_VERSION}
-        body: Json = {"model": model, "max_tokens": c.CLAUDE_MAX_OUTPUT_TOKENS, "messages": [{"role": "user", "content": prompt}]}
+        body: Json = {"model": model, "max_tokens": c.VERDICT_MAX_OUTPUT_TOKENS, "messages": [{"role": "user", "content": prompt}]}
     elif provider == "gemini":
         url, headers = f"{base}/models/{model}:generateContent", {"x-goog-api-key": key}
         body = {"contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                "generationConfig": {"responseMimeType": "application/json", "responseJsonSchema": BriefDraft.model_json_schema()}}
+                "generationConfig": {"responseMimeType": "application/json", "responseJsonSchema": BriefDraft.model_json_schema(),
+                                     "maxOutputTokens": c.VERDICT_MAX_OUTPUT_TOKENS}}
     else:
         url, headers = f"{base}/chat/completions", {"Authorization": f"Bearer {key}"}
-        body = {"model": model, "messages": [{"role": "user", "content": prompt}], "response_format": {"type": "json_object"}}
+        body = {"model": model, "messages": [{"role": "user", "content": prompt}], "response_format": {"type": "json_object"},
+                "max_completion_tokens": c.VERDICT_MAX_OUTPUT_TOKENS}
     try:
         r = await request_json(client, "POST", url, headers=headers, json=body, tries=tries, before_try=before_try, base=retry_base, timeout=c.VERDICT_TIMEOUT_SECONDS)
     except HttpFailure as e:

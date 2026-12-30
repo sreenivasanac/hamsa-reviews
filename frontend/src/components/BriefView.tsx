@@ -81,7 +81,7 @@ export function BriefView({ brief, reddit, quoted, genuine, job, ticks, side }: 
         ) : (
           <section className="sheet">
             <h2>Watch out for</h2>
-            {!problems.length && <p className="mt-3">Genuine reviews report no problem worth a warning.</p>}
+            {!problems.length && <p className="mt-3">{brief.verdict_tier === "not_enough_evidence" ? "Too few genuine reviews to say what to watch out for." : "Genuine reviews report no problem worth a warning."}</p>}
             {PERIODS.map(({ id, label, old }) => {
               const own = problems.filter((x) => x.problem.recency === id);
               return !!own.length && <section className={old ? "group old" : "group"} key={id}><h3><span className="when">{label}</span></h3><ul>{own.map((x) => <Flag key={x.id} {...x} job={job} />)}</ul></section>;

@@ -35,7 +35,7 @@ function Why({ review: r, id, pinned, onClose, onHover }: { review: Review; id: 
   return (
     <div className="why" id={id} role="group" aria-label="Why this label" tabIndex={-1} ref={box} onPointerEnter={onHover} onPointerLeave={onHover}>
       <div className="head"><h3>{REVIEW_LABELS[r.verdict]}</h3><Button variant="icon" className="-m-2.5" aria-label="Close" onClick={onClose}><X size={18} aria-hidden /></Button></div>
-      {!s ? <p className="sm">The model gave no answer for this review, so no number counts it.</p> : (
+      {!s ? <p className="sm">The model gave no answer for this review, so it is not counted as genuine.</p> : (
         <>
           <p className="sm">{s.confidence === null ? "What the model saw:" : `The model is ${percent(s.confidence)} sure of this label. What it saw:`}</p>
           {seen!.map(([label, value]) => <div className="m" key={label}><span>{label}</span><span className="bar" aria-hidden><i style={{ width: percent(value) }} /></span><b>{percent(value)}</b></div>)}

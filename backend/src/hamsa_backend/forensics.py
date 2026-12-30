@@ -223,6 +223,7 @@ def build_evidence(reviews: list[Review], listings: dict[str, dict[str, Any]], s
             "weighted": _weighted(rows),
             "genuine_without_4_star": average([r for r in genuine if r["stars"] != 4]),
             "photo_backed_genuine": average([r for r in genuine if r["photos"]]),
+            "photo_backed_count": sum(bool(r["photos"]) for r in genuine),
             "per_source": {s: {"listed": (listings.get(s) or {}).get("rating"), "reviews": len(items), "all_reviews": average(items),
                                "genuine": sum(map(is_genuine, items)), "genuine_only": average([r for r in items if is_genuine(r)])}
                            for s, items in per_source.items()},

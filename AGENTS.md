@@ -1,8 +1,8 @@
 # Hamsa Reviews (`hamsa-reviews`): notes for coding agents and reviewers
 
-Search or paste a business across Google Maps, Yelp, Tripadvisor and Trustpilot (plus Reddit/local web mentions); reviews, photos and targeted reviewer histories are fetched, judged by a System-1 decision model (Gemini Decision 2 or Jev 1.16, optional Pangram 4.2), and a verdict LLM (Grok 4.7 default, or Gemini / OpenAI / Claude) summarizes the genuine ones and surfaces problems to watch out for.
+Search or paste a business across Google Maps + Yelp + Reddit (plus Tripadvisor/Trustpilot via smart category-based fetching or pasted URLs) using a recency + low-star blend. Reviews, photos, and smart-targeted reviewer histories are scored by a System-1 decision model (**`jev-1.16.0` default**, pinned — never `jev-latest` — or optional **`gemini-decision-2`** text, with opt-in low-res photo-pixel check and opt-in **`pangram-sdk`** Pangram 4.2 bulk). A verdict LLM (**`grok-4.7` default**, or Gemini / OpenAI / Claude) reads only genuine-tagged reviews to produce a **pre-visit Decision & Due-Diligence Brief** (headline recommendation, calibrated rating + quiet filter note, last 6–12mo red flags first, "Questions to ask" checklist, 4★/5★ caveats, genuine strengths & photo strip); audit charts, full reviews, and reviewer profiles live in an Evidence tab.
 
-See `PRODUCT.md` for full product scope and constraints.
+See `PRODUCT.md` for full product scope and `docs/phase1_experiments.md` for Phase 1 benchmark data.
 
 ## Stack & Commands
 

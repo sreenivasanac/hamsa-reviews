@@ -241,7 +241,9 @@ class Store:
         rows = self._all(f"SELECT {CARD_COLUMNS} FROM briefs WHERE {clause} ORDER BY {DIRECTORY_SORTS[sort]}, place_key LIMIT ? OFFSET ?",
                          [*args, page_size, (page - 1) * page_size])
         cards = [{**{k: r[k] for k in r.keys() if k != "sources_json"}, "sources": [s["source"] for s in json.loads(r["sources_json"])]} for r in rows]
-        return {"results": cards, "total": total, "page": page, "page_size": page_size}
+        facets = {name: [r[column] for r in self._all(f"SELECT DISTINCT {column} FROM briefs WHERE schema_version = ? AND {column} != '' ORDER BY {column}",
+                                                      (c.SCHEMA_VERSION,))] for name, column in (("cities", "city"), ("categories", "category"))}
+        return {"results": cards, "total": total, "page": page, "page_size": page_size, "facets": facets}
 
     def _review(self, row: sqlite3.Row) -> dict[str, Any]:
         return {
@@ -273,13 +275,17 @@ class Store:
     def list_reviews(self, place_key: str, run_id: str = "", *, verdict: str | None = None, source: str | None = None, stars: int | None = None,
                      has_photos: bool | None = None, fetch_bucket: str | None = None, q: str = "", review_ids: list[str] | None = None, sort: str = "newest",
                      page: int = 1, page_size: int = 20) -> dict[str, Any] | None:
-        """One page of the reviews one run read, or None when nothing is stored for it. `verdict=genuine` covers both genuine tags."""
+        """One page of the reviews one run read, or None when nothing is stored for it. `verdict=genuine` covers both genuine tags,
+        `verdict=filtered` every judged review that has neither."""
         if self._one("SELECT 1 FROM reviews WHERE place_key = ? AND run_id = ? LIMIT 1", (place_key, run_id)) is None:
             return None
         where, args = ["place_key = ?", "run_id = ?"], [place_key, run_id]
         if verdict == "genuine":
             where.append("verdict IN (?, ?)")
             args += c.GENUINE_VERDICTS
+        elif verdict == "filtered":
+            where.append("verdict NOT IN (?, ?, ?)")
+            args += (*c.GENUINE_VERDICTS, c.UNSCORED)
         elif verdict:
             where.append("verdict = ?")
             args.append(verdict)

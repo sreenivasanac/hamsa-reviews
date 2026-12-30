@@ -341,6 +341,7 @@ class JobManager:
         else:
             listed = numbers["listed_rating"]
             numbers["inflation_gap"] = round(listed - brief.calibrated_rating, 2) if listed else None
+            numbers["judge_model"] = judge.model
             result = {"place": place, "sources": sources, "brief": brief.model_dump(), "numbers": numbers, "evidence": evidence, "reddit": reddit,
                       "warnings": row["warnings"], "generated_at": now.isoformat(timespec="seconds")}
             self.store.save_run(key, reviews, result)

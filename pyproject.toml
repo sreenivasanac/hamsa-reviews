@@ -1,0 +1,20 @@
+# Virtual uv workspace root: `uv run pytest` works from here and from backend/, sharing one uv.lock.
+# Legacy v1 (server.py, sources.py, pipeline.py) is stdlib-only and needs none of this.
+[tool.uv.workspace]
+members = ["backend"]
+
+[tool.uv.sources]
+hamsa-backend = { workspace = true }
+
+[dependency-groups]
+dev = [
+    "hamsa-backend",
+    "pytest>=9.2,<10",
+    "pytest-asyncio>=1.5,<2",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["backend/tests"]
+pythonpath = ["backend"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

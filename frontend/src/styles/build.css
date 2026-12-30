@@ -84,4 +84,6 @@
   @media (width <= 640px) { .under { flex-direction: column; } }
   .band .btn.plain { border-color: transparent; }
   .rate dd a { text-decoration: underline; text-underline-offset: .18em; text-decoration-thickness: 1px; }
+  /* a full finger's height without moving the lines around it */
+  .rate dd a, .rev .meta a { display: inline-block; padding-block: 11px; margin-block: -11px; }
 }

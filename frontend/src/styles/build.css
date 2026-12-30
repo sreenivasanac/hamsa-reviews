@@ -87,3 +87,18 @@
   /* a full finger's height without moving the lines around it */
   .rate dd a, .rev .meta a { display: inline-block; padding-block: 11px; margin-block: -11px; }
 }
+
+@layer components {
+  /* A row of the rating table opens to how it is made */
+  .row-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0; border: 0; background: none; text-align: left; }
+  .row-btn:hover { text-decoration: underline; text-underline-offset: .18em; }
+  .row-btn[aria-expanded="true"] .ic { transform: rotate(180deg); }
+  .brk tr.open td { border-bottom-color: transparent; }
+  .brk .how td { height: auto; padding: 0 0 10px; }
+  .brk .how p { max-width: 60ch; font-size: 15px; color: var(--ink-2); }
+  .brk .how .cite { min-height: 44px; }
+  .togs { flex-wrap: wrap; column-gap: 28px; row-gap: 0; }
+  .byhand { flex-basis: 100%; display: grid; gap: 4px; font-size: 15px; font-weight: 600; }
+  .byhand .in { width: min(100%, 420px); background: var(--sheet); color: var(--ink); }
+  .acts { flex-wrap: wrap; }
+}

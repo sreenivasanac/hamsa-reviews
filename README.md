@@ -77,13 +77,13 @@ uv run uvicorn hamsa_backend.app:app --port 8041
 | `PLACES_DAILY_CALL_CAP` | Most Google Places calls in a day | 3000 |
 | `HAMSA_DATA_DIR` | Folder for the database and photo copies | `data/` |
 
-Run the tests with `uv run pytest` in `backend/` and `pnpm test` in `frontend/`. Neither uses the network. `./deploy.sh` builds and deploys to the project's own server, and `./deploy/set-token.sh` stores the treg token there.
+Run the tests with `uv run pytest` in `backend/` and `pnpm test` in `frontend/`. Neither uses the network. `./deploy.sh` builds and deploys to the project's own server, `./deploy/cutover.sh` is the one-time switch from the first version (`deploy.sh` refuses to run before it), and `./deploy/set-token.sh` stores the treg token there.
 
 ## Your keys and data
 
 Your API keys stay in the server's memory for one run. They are not written to disk or logged, and the browser does not save them. Review text goes to the model providers you pick, under your keys.
 
-The server keeps finished briefs, the public reviews behind them and copies of their photos. Fetched reviews are reused for 7 days. A brief rewritten for your purpose is not listed on the home page and its link works for 3 hours.
+The server keeps finished briefs, the public reviews behind them and copies of their photos. Fetched reviews are reused for 7 days. A brief rewritten for your purpose is not listed on the home page. Anyone with its link can open it until 3 hours after the run.
 
 ## Known gaps
 
@@ -91,7 +91,7 @@ The server keeps finished briefs, the public reviews behind them and copies of t
 - Only Google shows a reviewer's other reviews.
 - Trustpilot reviews cover a whole company and cannot be narrowed to one branch.
 - Tripadvisor and Trustpilot are added by the type of business, or when you paste their link.
-- Grok does not cap its own reasoning, so a rare long answer can cost more than the maximum shown.
+- Grok does not cap its own reasoning, so a rare long answer can cost more than the estimated maximum.
 
 ## Credits
 

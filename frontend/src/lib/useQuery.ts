@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError } from "./api";
 
-export interface Query<T> { data: T | null; error: ApiError | null; loading: boolean; retry: () => void }
+export interface Query<T> { data: T | null; error: ApiError | null; loading: boolean; retry: () => void; /** The answer to an earlier key while this one loads: only to keep a place on screen, never to act on. */ last: T | null }
 
-/** Loads again whenever `key` changes. The last answer stays on screen until the next one arrives; a late answer is dropped. */
+/** Loads again whenever `key` changes. `data` is only ever the answer to the key asked for now; a late answer is dropped. */
 export function useQuery<T>(key: string | null, load: (signal: AbortSignal) => Promise<T>): Query<T> {
   const [state, setState] = useState<{ key: string | null; data: T | null; error: ApiError | null }>({ key: null, data: null, error: null });
   const [attempt, setAttempt] = useState(0);
@@ -20,5 +20,5 @@ export function useQuery<T>(key: string | null, load: (signal: AbortSignal) => P
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wanted]);
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
-  return { data: wanted === null ? null : state.data, error: state.key === wanted ? state.error : null, loading: wanted !== null && state.key !== wanted, retry };
+  return { data: state.key === wanted ? state.data : null, last: state.data, error: state.key === wanted ? state.error : null, loading: wanted !== null && state.key !== wanted, retry };
 }

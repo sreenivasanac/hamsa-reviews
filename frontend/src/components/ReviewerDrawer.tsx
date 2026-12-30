@@ -9,7 +9,7 @@ import { Dialog, DialogClose, DialogTitle } from "./ui/dialog";
 /** What else a Google reviewer has written, read when it is opened. */
 export function ReviewerDrawer({ who, onClose }: { who: { id: string; name: string } | null; onClose: () => void }) {
   const found = useQuery(who?.id ?? null, (signal) => api.reviewer(who!.id, signal));
-  const data = found.loading ? null : found.data;
+  const data = found.data;
   const wrote = data?.contributions?.reviews ?? data?.reviews.length ?? 0;
   const photos = data?.contributions?.photos;
   return (

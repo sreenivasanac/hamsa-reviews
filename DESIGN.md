@@ -131,8 +131,8 @@ Controls have an 8px radius and sheets 14px (12px on a phone). The open tab is t
 - **Band.** Business name, verdict, one sentence, rating, three facts, the Share and Run again buttons, then the tabs.
 - **Sheet.** One subject each. No sheet inside a sheet; use a line to divide.
 - **Red flag.** Title, what happened, how often, the latest date and a link that opens the reviews behind it. Recent problems come first, under a "Last 6 months" tag.
-- **Question.** A checkbox, the question and the reason to ask it. Ticks are for the visitor and are not saved.
-- **Review label.** A button that opens the model's reasons.
+- **Question.** A checkbox, the question and the reason to ask it. Ticks are for the visitor: they last while the report is open and are not saved.
+- **Review label.** A button that shows the model's reasons under the mouse, and keeps them open on a click, a tap or Enter.
 - **Rating tile.** The band in miniature, used in the directory.
 
 Built on Base UI through shadcn/ui sources, adapted by hand in `frontend/src/components/ui/`.

@@ -27,8 +27,10 @@ function Flag({ problem: p, id, job }: { problem: Problem; id: string; job: stri
   );
 }
 
-function Questions({ brief, job }: { brief: Brief; job: string | null }) {
-  const [asked, setAsked] = useState<Set<number>>(new Set());
+/** Which questions were asked already. The report keeps them, so that reading a review does not lose them. */
+export interface Ticks { has: (question: string) => boolean; set: (question: string, on: boolean) => void }
+
+function Questions({ brief, job, ticks }: { brief: Brief; job: string | null; ticks: Ticks }) {
   const copy = async () => {
     const text = brief.questions_to_ask.map((q) => `- ${q.question}`).join("\n");
     if (await copyText(text)) toast.success("Questions copied");
@@ -43,7 +45,7 @@ function Questions({ brief, job }: { brief: Brief; job: string | null }) {
             {brief.questions_to_ask.map((q, i) => (
               <li className="q" key={i} id={`question-${i}`} tabIndex={-1}>
                 <div className="relative">
-                  <input type="checkbox" id={`asked-${i}`} checked={asked.has(i)} onChange={(e) => setAsked((s) => { const next = new Set(s); if (e.target.checked) next.add(i); else next.delete(i); return next; })} />
+                  <input type="checkbox" id={`asked-${i}`} checked={ticks.has(q.question)} onChange={(e) => ticks.set(q.question, e.target.checked)} />
                   <span className="box"><i><Check size={16} strokeWidth={3} aria-hidden /></i></span>
                 </div>
                 <div><label htmlFor={`asked-${i}`}>{q.question}</label><p>{q.why}</p><Cite ids={q.supporting_review_ids} job={job} /></div>
@@ -60,8 +62,8 @@ function Questions({ brief, job }: { brief: Brief; job: string | null }) {
 const SHORT_LIST = 5;
 
 /** The report itself. `quoted` holds the reviews it quotes, once they have arrived. */
-export function BriefView({ brief, reddit, quoted, genuine, job, side }: {
-  brief: Brief; reddit: RedditPost[] | null; quoted: Map<string, Review>; genuine: Review[] | null; job: string | null; side: React.ReactNode;
+export function BriefView({ brief, reddit, quoted, genuine, job, ticks, side }: {
+  brief: Brief; reddit: RedditPost[] | null; quoted: Map<string, Review>; genuine: Review[] | null; job: string | null; ticks: Ticks; side: React.ReactNode;
 }) {
   const [who, setWho] = useState<{ id: string; name: string } | null>(null);
   const problems = brief.problems_to_watch.map((problem, i) => ({ problem, id: `problem-${i}` }));
@@ -86,7 +88,7 @@ export function BriefView({ brief, reddit, quoted, genuine, job, side }: {
             })}
           </section>
         )}
-        <div className="stack stick !gap-6">{(!thin || !!brief.questions_to_ask.length) && <Questions brief={brief} job={job} />}{side}</div>
+        <div className="stack stick !gap-6">{(!thin || !!brief.questions_to_ask.length) && <Questions brief={brief} job={job} ticks={ticks} />}{side}</div>
       </div>
       <div className="stack mt-12 !gap-12">
         <PhotoStrip job={job} photos={brief.genuine_photo_strip.map((p) => ({ ...p, review: quoted.get(p.review_id) }))} />
@@ -114,13 +116,11 @@ export function BriefView({ brief, reddit, quoted, genuine, job, side }: {
         <section className="notes">
           {brief.who_it_suits && <div><h3>Who it suits</h3><p>{brief.who_it_suits}</p></div>}
           {brief.source_comparison && <div><h3>How the sites compare</h3><p>{brief.source_comparison}</p></div>}
-          {(reddit || brief.community_notes) && (
-            <div>
+          <div>
               <h3>Reddit</h3>
-              <p>{brief.community_notes ?? (reddit?.length ? "These threads name the business. The brief drew nothing from them." : "No threads about this business.")}</p>
+              <p>{brief.community_notes ?? (!reddit ? "Reddit could not be searched for this brief." : reddit.length ? "These threads name the business. The brief drew nothing from them." : "No threads about this business.")}</p>
               {!!reddit?.length && <ul className="mt-2">{reddit.slice(0, SHORT_LIST).map((post) => <li key={post.id}>{post.url ? <a className="cite" href={post.url} target="_blank" rel="noreferrer">{post.title}</a> : post.title}{post.content_state === "title_only" && <span className="sm muted"> Only its title could be read</span>}</li>)}</ul>}
-            </div>
-          )}
+          </div>
         </section>
       </div>
     </div>

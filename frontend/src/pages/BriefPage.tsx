@@ -1,10 +1,10 @@
 import { RefreshCw, Share2, Star } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { BriefView } from "@/components/BriefView";
 import { EvidenceView } from "@/components/EvidenceView";
-import { RefocusPanel } from "@/components/RefocusPanel";
+import { type Asked, RefocusPanel } from "@/components/RefocusPanel";
 import { Lone, Shell } from "@/components/Shell";
 import { FieldError, Note, Skeleton } from "@/components/ui/bits";
 import { Button } from "@/components/ui/button";
@@ -28,21 +28,17 @@ const orNull = <T,>(found: Promise<T>) => found.catch((e) => {
   throw e;
 });
 
-/** Counts of a private run, which are not stored with it: asked of its own reviews. */
-async function runCounts(key: string, job: string, signal: AbortSignal) {
-  const [all, filtered] = await Promise.all([null, "filtered"].map((verdict) => api.reviews(key, { job, verdict, page_size: 1 }, signal)));
-  return { read: all!.total, filtered: filtered!.total };
-}
-
 function Report({ placeKey, job }: { placeKey: string; job: string | null }) {
   const [params] = useSearchParams();
   const location = useLocation();
   const shared = useQuery("public", (signal) => orNull(api.result(placeKey, signal)).then((result) => ({ result })));
   const run = useQuery(job && "run", (signal) => orNull(api.job(job!, signal)).then((found) => ({ found })));
-  const counted = useQuery(job && run.data?.found ? "counts" : null, (signal) => runCounts(placeKey, job!, signal));
   // A brief written on this page for this visit: kept here only, so it goes with the page
-  const [own, setOwn] = useState<{ brief: Brief; warnings: string[] } | null>(null);
+  const [own, setOwn] = useState<{ n: number; brief: Brief; warnings: string[] } | null>(null);
   const [showOwn, setShowOwn] = useState(true);
+  // Kept here and not in the Brief tab, which goes away while its evidence is read
+  const [asked, setAsked] = useState<Asked | null>(null);
+  const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
 
   const result = shared.data?.result ?? null;
   const live = run.data?.found ?? null;
@@ -50,6 +46,26 @@ function Report({ placeKey, job }: { placeKey: string; job: string | null }) {
   const brief = own && showOwn ? own.brief : stored;
   const place = (job ? live?.place : null) ?? result?.place;
   const evidence = params.get("tab") === "evidence";
+  const onEvidence = useRef(evidence);
+  useEffect(() => { onEvidence.current = evidence; }, [evidence]);
+  const ask = async (wanted: Omit<Asked, "refusal">, key: string) => {
+    setAsked({ ...wanted, refusal: null });
+    try {
+      const { focused_brief, warnings } = await api.refocus(placeKey, { ...(job ? { job } : {}), visit_purpose: wanted.purpose, verdict_provider: wanted.writer, keys: { [wanted.writer]: key } });
+      setAsked(null);
+      setOwn((last) => ({ n: (last?.n ?? 0) + 1, brief: focused_brief, warnings }));
+      setShowOwn(true);
+      if (onEvidence.current) toast.success("The brief for your visit is ready on the Brief tab");
+      else window.scrollTo(0, 0);
+    } catch (problem) {
+      setAsked({ ...wanted, refusal: problem instanceof ApiError ? problem.message : "Something went wrong. Try again." });
+    }
+  };
+  const whose = own && showOwn ? `own-${own.n}` : "stored";
+  const ticks = {
+    has: (question: string) => ticked.has(`${whose} ${question}`),
+    set: (question: string, on: boolean) => setTicked((now) => { const next = new Set(now); if (on) next.add(`${whose} ${question}`); else next.delete(`${whose} ${question}`); return next; }),
+  };
   const quoted = useQuery(brief ? JSON.stringify(quotedIds(brief)) : null, async (signal) => {
     const ids = quotedIds(brief!);
     const found = ids.length ? await api.reviews(placeKey, { ids: ids.join(), page_size: ids.length, job }, signal) : { results: [] };
@@ -78,18 +94,18 @@ function Report({ placeKey, job }: { placeKey: string; job: string | null }) {
     return (
       <Lone title={live && live.stage !== "done" ? "This brief is still being written" : "This run has expired"} actions={
         <>{live && live.stage !== "done" ? <Link className="btn main" to={`/run/${job}`}>See its progress</Link> : result && <Link className="btn main" to={`/brief/${placeKey}`}>Open the public brief</Link>}<Link className="btn" to="/">Browse briefs</Link></>
-      }>{live && live.stage !== "done" ? "It opens here when it is done." : `A private brief can be opened for ${RUN_KEPT} after its run.`}</Lone>
+      }>{live && live.stage !== "done" ? "It opens here when it is done." : `This brief could be opened for ${RUN_KEPT} after its run.`}</Lone>
     );
   }
   if (!job && shared.data && !result) return <Missing placeKey={placeKey} />;
-  if (!brief || !place) return <Loading evidence={evidence} />;
+  const report = job ? live?.focused_report : result;
+  if (!brief || !place || !report) return <Loading evidence={evidence} />;
 
-  const listing = (job ? live!.sources : result!.sources).find((s) => s.rating !== null && s.rating === brief.listed_rating);
-  const reads = job ? counted.data : { read: result!.numbers.reviews_total, filtered: result!.numbers.noise_filtered_count };
+  const listing = report.sources.find((s) => s.rating !== null && s.rating === brief.listed_rating);
+  const { read_total: read, filtered_total: filtered, judge_model: judge } = report.numbers;
   const isPrivate = !brief.is_public_brief;
   const at = (tab: "" | "evidence", more: Record<string, string> = {}) => `?${new URLSearchParams({ ...(job ? { job } : {}), ...(tab ? { tab } : {}), ...more })}`;
   const tone = TIERS[brief.verdict_tier].tone;
-  const judge = !job && result?.numbers.judge_model;
   const readOn = job ? "" : result!.generated_at;
   const tabs = (
     <nav className="tabs" aria-label="Report">
@@ -97,7 +113,6 @@ function Report({ placeKey, job }: { placeKey: string; job: string | null }) {
       <Link to={at("evidence")} aria-current={evidence ? "page" : undefined}>Evidence</Link>
     </nav>
   );
-  const shown = result && !job ? { ...result, brief } : null;
   const warnings = job ? live!.warnings : result!.warnings;
 
   return (
@@ -117,8 +132,8 @@ function Report({ placeKey, job }: { placeKey: string; job: string | null }) {
               {!thin && <p className="big"><span className="sr">Calibrated rating </span>{brief.calibrated_rating.toFixed(1)}<Star size={44} fill="currentColor" className="ic" aria-hidden /></p>}
               <dl>
                 {brief.listed_rating !== null && <div><dt>Listed{listing && ` on ${SOURCE_SHORT[listing.source]}`}</dt><dd>{brief.listed_rating.toFixed(1)}</dd></div>}
-                <div><dt>Reviews read</dt><dd>{reads ? number(reads.read) : "…"}</dd></div>
-                <div><dt>Filtered out</dt><dd>{reads ? (reads.filtered ? <Link to={at("evidence", { verdict: "filtered" })}>{number(reads.filtered)}</Link> : 0) : "…"}</dd></div>
+                <div><dt>Reviews read</dt><dd>{number(read)}</dd></div>
+                <div><dt>Filtered out</dt><dd>{filtered ? <Link to={at("evidence", { verdict: "filtered" })}>{number(filtered)}</Link> : 0}</dd></div>
               </dl>
             </div>
           </div>
@@ -129,15 +144,15 @@ function Report({ placeKey, job }: { placeKey: string; job: string | null }) {
       {evidence ? (
         <>
           {!!warnings.length && !params.get("ids") && <div className="wrap"><Note title={warnings[0]!}>{warnings.slice(1).join(" ")} The numbers below use what was read.</Note></div>}
-          <EvidenceView placeKey={placeKey} job={job} brief={brief} result={shown} sources={[...new Set((job ? live!.sources : result!.sources).map((s) => s.source))]} />
+          <EvidenceView placeKey={placeKey} job={job} brief={brief} report={report} />
         </>
       ) : (
         <>
-          <PrivateNote brief={brief} warnings={own && showOwn ? own.warnings : warnings} memoryOnly={!!own && showOwn} other={
+          <Notes brief={brief} warnings={own && showOwn ? own.warnings : warnings} memoryOnly={!!own && showOwn} other={
             own ? <Button onClick={() => setShowOwn((x) => !x)}>{showOwn ? (job ? "Earlier brief" : "Public brief") : "Show it"}</Button> : job && result ? <Link className="btn" to={`/brief/${placeKey}`}>Public brief</Link> : undefined
           } hidden={own && !showOwn ? own.brief : null} />
-          <BriefView key={own && showOwn ? "own" : "stored"} brief={brief} reddit={job ? null : result!.reddit} quoted={quoted.data ?? new Map()} genuine={genuine.data?.results ?? null} job={job}
-            side={thin ? null : <RefocusPanel placeKey={placeKey} job={job} hasPublic={!!result} onBrief={(written, notes) => { setOwn({ brief: written, warnings: notes }); setShowOwn(true); window.scrollTo(0, 0); }} />} />
+          <BriefView key={whose} brief={brief} reddit={report.reddit} ticks={ticks} quoted={quoted.data ?? new Map()} genuine={genuine.data?.results ?? null} job={job}
+            side={thin ? null : <RefocusPanel placeKey={placeKey} job={job} hasPublic={!!result} asked={asked} onAsk={ask} onForget={() => setAsked(null)} />} />
         </>
       )}
     </Shell>
@@ -146,6 +161,7 @@ function Report({ placeKey, job }: { placeKey: string; job: string | null }) {
 
 function Acts({ placeKey, isPrivate, hasPublic, name }: { placeKey: string; isPrivate: boolean; hasPublic: boolean; name: string }) {
   const { start, busy, error } = useStartRun();
+  const [byHand, setByHand] = useState<string | null>(null); // the address to copy when the browser will not do it
   const again = placeRequestFor(placeKey);
   const share = async () => {
     // Always the public address: a private brief's own one would hand its run to whoever gets it
@@ -153,27 +169,28 @@ function Acts({ placeKey, isPrivate, hasPublic, name }: { placeKey: string; isPr
     if (navigator.share && matchMedia("(pointer: coarse)").matches) {
       await navigator.share({ title: `${name} | ${APP_NAME}`, url }).catch(() => undefined); // closing the share sheet is not a failure
     } else if (await copyText(url)) toast.success(isPrivate ? "Link to the public brief copied" : "Link copied");
-    else toast.error("The link could not be copied. Copy it from the address bar.");
+    else setByHand(url);
   };
   return (
     <div className="acts">
-      {(!isPrivate || hasPublic) && <Button onClick={share}><Share2 size={18} aria-hidden />Share</Button>}
+      {(!isPrivate || hasPublic) && <Button onClick={share}><Share2 size={18} aria-hidden />{isPrivate ? "Share public brief" : "Share"}</Button>}
+      {byHand && <label className="byhand">Copy this link<input className="in" readOnly autoFocus value={byHand} onFocus={(e) => e.target.select()} /></label>}
       {again ? <Button disabled={busy} onClick={() => start(again)}><RefreshCw size={18} className={busy ? "spin" : undefined} aria-hidden />Run again</Button> : <Link className="btn" to="/"><RefreshCw size={18} aria-hidden />Run again</Link>}
       {error && <FieldError>{error.message}</FieldError>}
     </div>
   );
 }
 
-function PrivateNote({ brief, warnings, memoryOnly, other, hidden }: { brief: Brief; warnings: string[]; memoryOnly: boolean; other: ReactNode; hidden: Brief | null }) {
-  if (hidden) return <div className="wrap"><Note tone="blue" title="Your own brief is still here." action={other}>Written for “{hidden.visit_purpose}”.</Note></div>;
-  if (brief.is_public_brief) return null;
-  if (!brief.visit_purpose) return <div className="wrap"><Note title="This brief is incomplete, so only you can see it." action={other}>{warnings.join(" ")}</Note></div>;
+/** What stands above a brief: who can see it, and what it was written without. */
+function Notes({ brief, warnings, memoryOnly, other, hidden }: { brief: Brief; warnings: string[]; memoryOnly: boolean; other: ReactNode; hidden: Brief | null }) {
+  const linked = `Anyone with this page’s link can open it until ${RUN_KEPT} after the run.`;
   return (
-    <div className="wrap">
-      <Note tone="blue" title={memoryOnly ? "Private to this page." : "Private to this session."} action={other}>
-        Written for “{brief.visit_purpose}”. {memoryOnly ? "It is gone when you close or reload this page." : `It is gone ${RUN_KEPT} after the run.`} {warnings.join(" ")}
-      </Note>
-    </div>
+    <>
+      {hidden && <div className="wrap"><Note tone="blue" title="Your own brief is still here." action={other}>Written for “{hidden.visit_purpose}”.</Note></div>}
+      {brief.is_public_brief ? !!warnings.length && <div className="wrap"><Note title={warnings[0]!}>{warnings.slice(1).join(" ")}</Note></div>
+        : !brief.visit_purpose ? <div className="wrap"><Note title="This brief is incomplete, so it was not published." action={other}>{linked} {warnings.join(" ")}</Note></div>
+        : <div className="wrap"><Note tone="blue" title={memoryOnly ? "Private to this page." : "Not published."} action={other}>Written for “{brief.visit_purpose}”. {memoryOnly ? "It is gone when you close or reload this page." : linked} {warnings.join(" ")}</Note></div>}
+    </>
   );
 }
 

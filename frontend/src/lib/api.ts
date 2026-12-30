@@ -35,11 +35,13 @@ export interface Brief {
 }
 export interface Numbers {
   listed_rating: number | null; reviews_total: number; genuine_count: number; noise_filtered_count: number; unscored_count: number;
+  /** Everything read and filtered, the targeted low-star reviews included. The counts above are of the newest-first sample the averages use. */
+  read_total: number; filtered_total: number; targeted_low_star_reviews_read: number;
   verdict_counts: Partial<Record<ReviewVerdict, number>>; judge_model?: string;
 }
 type Stars = Record<"1" | "2" | "3" | "4" | "5", number>;
 export interface Evidence {
-  timeline_weekly: { week: string; source: Source; reviews: number; genuine: number }[];
+  timeline_weekly: { week: string; source: Source; reviews: number; genuine: number; filtered: number }[];
   star_distribution: { all: Stars; genuine: Stars };
   rating_transparency: {
     all_reviews: number | null; genuine_only: number | null; weighted: number | null; genuine_without_4_star: number | null; photo_backed_genuine: number | null; photo_backed_count?: number;
@@ -47,20 +49,24 @@ export interface Evidence {
   };
   forensics_summary: {
     sources?: Partial<Record<Source, { typical_week_count: number | null }>>; four_star_share?: number | null; batch_10min_reviews?: number;
+    star_gap_1rev_minus_21plus?: number | null; account_depth_avg_stars?: Record<string, { n: number; avg: number | null }>;
     co_reviewed_businesses?: { place: string; shared_reviewers: number }[];
   };
 }
 export interface RedditPost { id: string; title: string; url: string | null; subreddit: string | null; content_state: "full_text" | "title_only" }
 export interface Result {
-  place_key: string; generated_at: string; place: Place; brief: Brief; numbers: Numbers; evidence: Evidence; reddit: RedditPost[]; warnings: string[];
+  place_key: string; generated_at: string; place: Place; brief: Brief; numbers: Numbers; evidence: Evidence; warnings: string[];
+  reddit: RedditPost[] | null; // null: the search failed
   sources: (Listing & { reviews_read: number })[];
 }
+/** What the Evidence tab is made of, the same for a public brief and a private run. */
+export type Report = Pick<Result, "sources" | "numbers" | "evidence" | "reddit">;
 
 export type Stage = "matching" | "ready" | "working" | "done" | "error";
 export interface Job {
   job_id: string; place_key: string; stage: Stage; label: string; done: number; total: number; error: string | null; place: Place; sources: Listing[];
-  searching: Source[]; unsearched: Source[]; sample: { long_share: number } | null; warnings: string[]; result: Result | null; focused_brief: Brief | null;
-  pangram_resume_token: string | null;
+  searching: Source[]; unsearched: Source[]; sample: { long_share: number } | null; warnings: string[]; result: Result | null; focused_brief: Brief | null; focused_report: Report | null;
+  pangram_resume_token: string | null; pangram_open: boolean;
 }
 export interface RunOptions {
   per_site: number; system1_provider: "jev" | "gemini"; gemini_tier: "free" | "paid"; photo_pixel_check: boolean; use_pangram: boolean; verdict_provider: VerdictProvider;
@@ -75,7 +81,7 @@ export interface Review {
   photos: { photo_id?: string | null }[] | null;
   owner_reply: { text: string | null; date: string | null } | null;
   forensics: { week_review_count?: number; typical_week_count?: number | null; reviews_within_10min?: number } | null;
-  scores: { confidence: number | null; specifics: number; reviewer_credible: number; surge: number; solicited: number; ai_written: number } | null;
+  scores: { confidence: number | null; specifics: number; reviewer_credible: number; surge: number; solicited: number; ai_written: number; genuine: number; balanced: number; reports_problem: number; weight: number; photo_matches_visit?: number } | null;
   pangram: { fraction_ai?: number | null; short_text_caveat?: string | null } | null;
 }
 export interface Reviewer {

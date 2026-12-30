@@ -7,6 +7,7 @@ import { FieldError, Note, Skeleton } from "@/components/ui/bits";
 import { Button } from "@/components/ui/button";
 import type { PlaceBody } from "@/lib/api";
 import { APP_NAME, RUN_KEPT } from "@/lib/constants";
+import { rememberCheck } from "@/lib/receipts";
 import { useJob } from "@/lib/useJob";
 import { useStartRun } from "@/lib/useStartRun";
 
@@ -23,6 +24,7 @@ function Run({ id }: { id: string }) {
   const job = view?.job;
   const done = job?.stage === "done";
 
+  useEffect(() => { if (job?.stage === "done" || job?.stage === "error") rememberCheck(job); }, [job]);
   useEffect(() => {
     if (!done || !job) return;
     // A private brief is found through its run; a public one stands on its own
@@ -66,6 +68,6 @@ function Expired() {
         <Link className="btn" to="/#briefs">Browse briefs</Link>
         {error && <FieldError>{error.message}</FieldError>}
       </>
-    }>A run can be opened for {RUN_KEPT}. Your keys and what you typed were never stored.</Lone>
+    }>A run can be opened for {RUN_KEPT} after it ends. Your keys and what you typed were never stored.</Lone>
   );
 }

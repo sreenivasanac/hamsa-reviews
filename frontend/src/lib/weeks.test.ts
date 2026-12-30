@@ -2,12 +2,15 @@ import * as fc from "fast-check";
 import { expect, it } from "vitest";
 import { MAX_WEEKS, weeksOf } from "./weeks";
 
-const row = (week: string, reviews: number, genuine: number, source: "google" | "yelp" = "google") => ({ week, source, reviews, genuine });
+const row = (week: string, reviews: number, genuine: number, source: "google" | "yelp" = "google", filtered = reviews - genuine) => ({ week, source, reviews, genuine, filtered });
 
 it("adds the sites up and keeps the gaps", () => {
   const weeks = weeksOf([row("2026-W34", 5, 2), row("2026-W34", 3, 1, "yelp"), row("2026-W36", 1, 1)]);
   expect(weeks.map((w) => [w.start.toISOString().slice(0, 10), w.genuine, w.filtered])).toEqual([["2026-08-17", 3, 5], ["2026-08-24", 0, 0], ["2026-08-31", 1, 0]]);
 });
+
+it("does not call an unjudged review filtered out", () =>
+  expect(weeksOf([row("2026-W34", 3, 1, "google", 1)])).toMatchObject([{ genuine: 1, filtered: 1, unjudged: 1, total: 3 }]));
 
 it("has nothing to draw without dates", () => expect(weeksOf([])).toEqual([]));
 

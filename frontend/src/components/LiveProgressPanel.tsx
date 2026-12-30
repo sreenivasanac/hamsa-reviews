@@ -60,7 +60,7 @@ export function LiveProgressPanel({ view, startedAt, seconds, lostFor, onReconne
             {stopped ? <><h2 className="h-small">Stopped</h2><p className="mt-2">Nothing was published. You will need to paste your keys again.</p></> : (
               <>
                 <h2 className="h-small">{left === null ? "In progress" : left > 30 ? `${duration(left).replace(/^./, (x) => x.toUpperCase())} left` : "Almost done"}</h2>
-                <p className="mt-2">You can close this tab. The link works for {RUN_KEPT}.</p>
+                <p className="mt-2">You can close this tab. Anyone with this link can open the run until {RUN_KEPT} after it ends.</p>
                 <Button className="mt-4 w-full" onClick={async () => (await copyText(location.href)) ? toast.success("Link copied") : toast.error("The link could not be copied. Copy it from the address bar.")}><Copy size={18} aria-hidden />Copy link</Button>
               </>
             )}

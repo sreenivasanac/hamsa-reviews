@@ -1,11 +1,12 @@
 import { ChevronRight, Star } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useRef } from "react";
 import { Link, useSearchParams } from "react-router";
 import { type Card, api } from "@/lib/api";
 import { DIRECTORY_PAGE, TIERS } from "@/lib/constants";
 import { day, gapText } from "@/lib/format";
 import { DIRECTORY, readState, type StateOf, writeState } from "@/lib/urlState";
 import { useQuery } from "@/lib/useQuery";
+import { useTyped } from "@/lib/useTyped";
 import { cn } from "@/lib/utils";
 import { type Option, Pager, SearchField, Select, Skeleton } from "./ui/bits";
 import { Button } from "./ui/button";
@@ -14,7 +15,6 @@ type View = StateOf<typeof DIRECTORY>;
 const VERDICTS: Option[] = [["", "Any verdict"], ...Object.entries(TIERS).map(([id, t]) => [id, t.label] as const)];
 const GAPS: Option[] = [["", "Any gap"], ["0.5", "0.5 or more lower"], ["1", "1.0 or more lower"]];
 const SORTS: Option[] = [["recent", "Newest first"], ["gap", "Biggest gap"], ["rating", "Highest rated"], ["name", "Name"]];
-const TYPING_MS = 300;
 
 /** What the filters ask for, in words, so an empty list explains itself. */
 export function emptyTitle({ q, city, category, verdict, gap }: Pick<View, "q" | "city" | "category" | "verdict" | "gap">): string {
@@ -50,21 +50,16 @@ export function DirectoryGrid() {
   const change = (next: Partial<View>, replace = false) => setParams((p) => writeState(DIRECTORY, p, next), { replace, preventScrollReset: true });
   const { gap, ...rest } = view;
   const found = useQuery(JSON.stringify(view), (signal) => api.directory({ ...rest, min_inflation_gap: gap, page_size: DIRECTORY_PAGE }, signal));
-  const [q, setQ] = useState(view.q);
-  useEffect(() => setQ(view.q), [view.q]); // Back, or cleared filters
-  useEffect(() => {
-    if (q === view.q) return;
-    const timer = setTimeout(() => change({ q }, true), TYPING_MS);
-    return () => clearTimeout(timer);
-  }, [q]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [q, setQ] = useTyped(view.q, (text) => change({ q: text }, true));
+  const top = useRef<HTMLDivElement>(null);
 
-  const facets = found.data?.facets;
+  const facets = (found.data ?? found.last)?.facets; // of the whole directory, whatever the filters are
   const options = (all: string, names: string[] | undefined, chosen: string): Option[] => [["", all], ...[...new Set([...(names ?? []), ...(chosen ? [chosen] : [])])].map((n) => [n, n] as const)];
   const filtered = !!(view.q || view.city || view.category || view.verdict || view.gap);
   const rows = found.data?.results ?? [];
 
   return (
-    <div className="wrap dir" id="briefs">
+    <div className="wrap dir scroll-mt-4 outline-none" id="briefs" ref={top} tabIndex={-1}>
       <h2>Briefs you can read free</h2>
       <div className="filters">
         <SearchField aria-label="Search briefs" placeholder="Search briefs" value={q} maxLength={200} onChange={(e) => setQ(e.target.value)} />
@@ -83,7 +78,7 @@ export function DirectoryGrid() {
           <>
             <div className="dirhead" aria-hidden><span>Our rating</span><span>Business</span><span>Verdict</span><span>Listed</span><span className="c-date">Read on</span></div>
             {rows.map((card) => <Row key={card.place_key} card={card} />)}
-            <Pager page={view.page} pages={Math.ceil(found.data.total / DIRECTORY_PAGE)} onPage={(page) => change({ page })} />
+            <Pager page={view.page} pages={Math.ceil(found.data.total / DIRECTORY_PAGE)} onPage={(page) => { change({ page }); top.current?.scrollIntoView({ block: "start" }); top.current?.focus({ preventScroll: true }); }} />
           </>
         ) : filtered || view.page > 1 ? (
           <div className="blank"><h3>{emptyTitle(view)}</h3><p>Look the business up above to make one, or clear the filters.</p>

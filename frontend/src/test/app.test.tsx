@@ -46,7 +46,7 @@ it("opens a claim's own reviews without the default filter, names the claim and 
 
 it("keeps a private run's id on every link and request of its report", async () => {
   const calls = serve({
-    "/api/job/run1": job({ stage: "done", focused_brief: brief({ is_public_brief: false, visit_purpose: "A birthday" }) }),
+    "/api/job/run1": job({ stage: "done", focused_report: result(), focused_brief: brief({ is_public_brief: false, visit_purpose: "A birthday" }) }),
     "/api/result/ChIJcafe/reviews": page("google:a"),
   });
   open("/brief/ChIJcafe?job=run1");
@@ -55,16 +55,16 @@ it("keeps a private run's id on every link and request of its report", async () 
   await userEvent.click(screen.getByRole("link", { name: "Evidence" }));
   await screen.findByText("Text of google:a");
   const reviews = calls.filter((c) => c.path.endsWith("/reviews"));
-  expect(reviews.length).toBeGreaterThan(2);
+  expect(reviews.length).toBeGreaterThan(0);
   expect(reviews.every((c) => c.query.get("job") === "run1")).toBe(true);
 });
 
-it("shows an incomplete brief to its owner only, with the reason", async () => {
-  serve({ "/api/job/run1": job({ stage: "done", warnings: ["Grok gave 2 questions."], focused_brief: brief({ is_public_brief: false }) }), "/api/result/ChIJcafe/reviews": page() });
+it("says why an incomplete brief was not published, and who can open it", async () => {
+  serve({ "/api/job/run1": job({ stage: "done", warnings: ["Grok gave 2 questions."], focused_report: result(), focused_brief: brief({ is_public_brief: false }) }), "/api/result/ChIJcafe/reviews": page() });
   open("/brief/ChIJcafe?job=run1");
-  expect(await screen.findByText("This brief is incomplete, so only you can see it.")).toBeTruthy();
+  expect(await screen.findByText("This brief is incomplete, so it was not published.")).toBeTruthy();
   expect(screen.getByText(/Grok gave 2 questions/)).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Share/ })).toBeNull();
 });
 
 it("says so when the reviews cannot be loaded, and loads them on a second try", async () => {

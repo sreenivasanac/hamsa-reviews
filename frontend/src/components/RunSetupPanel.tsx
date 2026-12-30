@@ -1,15 +1,18 @@
 import { LoaderCircle, Lock } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ApiError, type Choice, type Estimate, type Job, type JudgeChoice, type KeyName, type Keys, type Listing, type RunOptions, type Source, type VerdictProvider, api } from "@/lib/api";
-import { JUDGES, PER_SITE, PROVIDERS, SOURCES, WRITERS } from "@/lib/constants";
+import { JUDGES, PER_SITE, PROVIDERS, RUN_KEPT, SOURCES, WRITERS } from "@/lib/constants";
 import { count, duration, money, number, usd } from "@/lib/format";
+import { paidCheck } from "@/lib/receipts";
 import { useQuery } from "@/lib/useQuery";
 import { cn } from "@/lib/utils";
+import { PriceNote, PriceTotal } from "./PriceTotal";
 import { FieldError, KeyField, Note, Select, Skeleton } from "./ui/bits";
 import { Button } from "./ui/button";
 
 const judged = (judge: JudgeChoice) => ({ system1_provider: judge === "jev" ? "jev" : "gemini", gemini_tier: judge === "gemini_free" ? "free" : "paid" }) as const;
 const line = (e: Estimate | null | undefined, provider: KeyName, what: "judging" | "writing" | "checking") => e?.providers.find((p) => p.provider === provider && p.for.startsWith(what));
+const KEY_PAUSE_MS = 600;
 const KEY_HINTS = ["", "Add your key to run.", "Add both keys to run.", "Add all three keys to run."];
 
 /** The listing read for each site: the visitor's own choice, else the one the search was sure of. `null` leaves the site out. */
@@ -39,7 +42,8 @@ export function RunSetupPanel({ job, onStarted }: { job: Job; onStarted: (job: J
   const [judge, setJudge] = useState<JudgeChoice>("jev");
   const [writer, setWriter] = useState<VerdictProvider>("grok");
   const [photos, setPhotos] = useState(false);
-  const [pangram, setPangram] = useState(false);
+  const paid = paidCheck(job); // an earlier Pangram check to collect: neither billed again nor in need of credit
+  const [pangram, setPangram] = useState(!!paid);
   const [purpose, setPurpose] = useState("");
   const [keys, setKeys] = useState<Keys>({}); // for this run only: here, in the one POST that starts it, and nowhere else
   const [balanceFor, setBalanceFor] = useState("");
@@ -57,15 +61,23 @@ export function RunSetupPanel({ job, onStarted }: { job: Job; onStarted: (job: J
   // The price beside each choice; four combinations cover them all
   const menu = useQuery(ready ? JSON.stringify([sources, perSite, options.photo_pixel_check]) : null, async (signal) => {
     const ask = (j: JudgeChoice, w: VerdictProvider, use_pangram = false) => api.estimate({ ...base, ...options, ...judged(j), verdict_provider: w, use_pangram }, signal);
-    const [jev, paid, free, long] = await Promise.all([ask("jev", "grok"), ask("gemini_paid", "gemini"), ask("gemini_free", "openai"), ask("jev", "claude", true)]);
-    return { jev, gemini_paid: paid, gemini_free: free, grok: jev, gemini: judge === "gemini_free" ? free : paid, openai: free, claude: long, pangram: long };
+    const [jev, full, free, long] = await Promise.all([ask("jev", "grok"), ask("gemini_paid", "gemini"), ask("gemini_free", "openai"), ask("jev", "claude", true)]);
+    return { jev, gemini_paid: full, gemini_free: free, grok: jev, gemini: full, openai: free, claude: long, pangram: long };
   });
   const pangramPrice = line(price.data, "pangram", "checking") ?? line(menu.data?.pangram, "pangram", "checking");
   const balance = useQuery(pangram && balanceFor && price.data ? JSON.stringify([balanceFor, pangramPrice?.usd]) : null, (signal) => api.balance(balanceFor, pangramPrice?.usd ?? 0, signal));
 
+  const pangramKey = keys.pangram?.trim() ?? "";
+  useEffect(() => { // Run waits for the credit, so the check cannot wait for the visitor to leave the field
+    if (!pangram || !pangramKey) return;
+    const timer = setTimeout(() => setBalanceFor(pangramKey), KEY_PAUSE_MS);
+    return () => clearTimeout(timer);
+  }, [pangram, pangramKey]);
+
   const needed = [...new Set<KeyName>([options.system1_provider, writer, ...(pangram ? ["pangram" as const] : [])])];
   const missing = needed.filter((k) => !keys[k]?.trim());
-  const short = pangram && balance.data && !balance.data.sufficient_for_estimate;
+  const buysPangram = pangram && !paid;
+  const short = buysPangram && balance.data && !balance.data.sufficient_for_estimate;
   const longCount = pangramPrice?.reviews;
   const setKey = (name: KeyName, value: string) => {
     setKeys((k) => ({ ...k, [name]: value }));
@@ -73,7 +85,9 @@ export function RunSetupPanel({ job, onStarted }: { job: Job; onStarted: (job: J
     if (name === "pangram") setBalanceFor("");
   };
   const say = matching ? "Ready once the listings are found." : !sources.length ? "Choose at least one site to read." : short ? "Turn off the Pangram check or add API credit to run."
-    : missing.length === needed.length ? KEY_HINTS[needed.length] : missing.length ? `Add your ${missing.map((k) => PROVIDERS[k]).join(" and ")} key${missing.length > 1 ? "s" : ""} to run.` : null;
+    : missing.length === needed.length ? KEY_HINTS[needed.length] : missing.length ? `Add your ${missing.map((k) => PROVIDERS[k]).join(" and ")} key${missing.length > 1 ? "s" : ""} to run.`
+    : price.error ? null : !price.data ? "Updating the price." : buysPangram && !balance.data ? (balance.error ? "Your Pangram credit could not be checked." : "Checking your Pangram credit.") : null;
+  const bill = ready ? (price.data ?? price.last) : null; // greyed while the next one loads; Run waits for that one
 
   const run = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -82,7 +96,8 @@ export function RunSetupPanel({ job, onStarted }: { job: Job; onStarted: (job: J
     setRefusal(null);
     try {
       const sent = Object.fromEntries(needed.map((k) => [k, keys[k]!.trim()]));
-      const started = await api.analyze({ ...base, ...options, keys: sent, ...(purpose.trim() ? { visit_purpose: purpose.trim() } : {}), ...(job.pangram_resume_token ? { pangram_resume_token: job.pangram_resume_token } : {}) });
+      const token = paid ?? job.pangram_resume_token;
+      const started = await api.analyze({ ...base, ...options, keys: sent, ...(purpose.trim() ? { visit_purpose: purpose.trim() } : {}), ...(token ? { pangram_resume_token: token } : {}) });
       setKeys({});
       onStarted(started, price.data.seconds);
     } catch (problem) {
@@ -166,7 +181,7 @@ export function RunSetupPanel({ job, onStarted }: { job: Job; onStarted: (job: J
             <h2 className="h-small"><label htmlFor="purpose">What are you going there for? <span className="muted font-medium">Optional</span></label></h2>
             <div className="field mt-3">
               <input className="in" id="purpose" placeholder="Buying a used car" value={purpose} maxLength={200} onChange={(e) => setPurpose(e.target.value)} aria-describedby="purpose-note" />
-              <p className="sm muted" id="purpose-note">If you fill this in, the brief is written for that visit and only you can see it.</p>
+              <p className="sm muted" id="purpose-note">If you fill this in, the brief is written for that visit and not published. Anyone with its link can open it until {RUN_KEPT} after the run.</p>
             </div>
           </section>
         </div>
@@ -176,25 +191,27 @@ export function RunSetupPanel({ job, onStarted }: { job: Job; onStarted: (job: J
             <h2 className="h-small">{matching ? "Price" : "Your price"}</h2>
             {price.error ? (
               <div className="my-4"><FieldError>{price.error.message}</FieldError><Button className="mt-3" onClick={price.retry}>Try again</Button></div>
-            ) : !price.data ? (
+            ) : !bill ? (
               ready || matching ? <div className="my-4 grid gap-3.5"><Skeleton h={18} /><Skeleton h={18} w="80%" /><Skeleton h={28} w="55%" /></div> : <p className="muted my-4">Choose a site to see the price.</p>
             ) : (
-              <div aria-busy={price.loading} aria-live="polite">
+              <div aria-busy={price.loading} aria-live="polite" className={cn(price.loading && "opacity-55")}>
                 <div className="bill mt-1.5">
-                  {price.data.providers.map((p) => (
-                    <div key={p.for}><span>{PROVIDERS[p.provider]}, {p.for.startsWith("judging") ? `judging ${count(price.data!.reviews, "review")}` : p.for.startsWith("writing") ? "writing" : count(p.reviews ?? 0, "long review")}</span><b>{usd(p.usd)}</b></div>
+                  {bill.providers.map((p) => (
+                    <div key={p.for}><span>{PROVIDERS[p.provider]}, {p.for.startsWith("judging") ? `judging ${count(bill.reviews, "review")}` : p.for.startsWith("writing") ? "writing" : count(p.reviews ?? 0, "long review")}</span><b>{usd(p.usd)}</b></div>
                   ))}
-                  <div className="tot"><span>About {money(price.data.total_usd)}</span><span className="sm self-center font-semibold">{money(price.data.max_total_usd)} at most</span></div>
+                  <PriceTotal price={bill} />
                 </div>
-                <p className="sm">Billed by the providers to your own keys. Takes {duration(price.data.seconds)}.{writer === "grok" && " Grok’s own reasoning has no limit, so a rare long answer can pass the maximum."}</p>
+                <PriceNote price={bill} writer={writer} />
+                {pangram && paid && <p className="sm mt-2">Your earlier Pangram check is already paid for. With the key that started it, it is not billed again.</p>}
               </div>
             )}
             <div className="mt-5 grid gap-3.5">
               {needed.map((k) => (
-                <KeyField key={k} id={`key-${k}`} label={PROVIDERS[k]} value={keys[k] ?? ""} onChange={(v) => setKey(k, v)} onBlur={k === "pangram" ? () => setBalanceFor(keys.pangram?.trim() ?? "") : undefined}
+                <KeyField key={k} id={`key-${k}`} label={PROVIDERS[k]} value={keys[k] ?? ""} onChange={(v) => setKey(k, v)} onBlur={k === "pangram" ? () => setBalanceFor(pangramKey) : undefined}
                   error={refusal?.key === k ? refusal.message : k !== "pangram" ? undefined : balance.error ? balance.error.message
                     : short ? `Your Pangram API credit is ${money(balance.data!.available_balance_usd)}, and this check needs ${money(pangramPrice?.usd ?? 0)}. Website credits do not count.` : undefined} />
               ))}
+              {pangram && balance.error && <Button onClick={balance.retry}>Check the credit again</Button>}
               {pangram && balance.data?.sufficient_for_estimate && <p className="sm muted" role="status">Pangram API credit: {money(balance.data.available_balance_usd)}, enough for this check.</p>}
             </div>
             <p className="sm mt-3.5 flex gap-2"><Lock size={18} className="ic mt-0.5" aria-hidden /><span>Keys are held in memory for this run only. They are never saved or logged.</span></p>

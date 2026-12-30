@@ -7,7 +7,7 @@ const long = (d: Date) => date(d, { month: "short", day: "numeric", year: "numer
 
 function Tip({ active, payload }: TooltipContentProps) {
   const week = payload?.[0]?.payload as Week | undefined;
-  return active && week ? <div className="tip"><b>Week of {long(week.start)}</b>{count(week.genuine, "genuine review")}<br />{week.filtered} filtered out</div> : null;
+  return active && week ? <div className="tip"><b>Week of {long(week.start)}</b>{count(week.genuine, "genuine review")}<br />{week.filtered} filtered out{week.unjudged > 0 && <><br />{week.unjudged} not judged</>}</div> : null;
 }
 
 /** Genuine reviews at the bottom of each bar, the filtered ones on top. Tab to it, then the arrow keys move from week to week. */
@@ -27,6 +27,7 @@ export default function WeeklyChart({ weeks }: { weeks: Week[] }) {
             <YAxis width={28} allowDecimals={false} tickLine={false} axisLine={false} tick={{ fill: "var(--ink-2)", fontSize: 13 }} />
             <Tooltip content={Tip} cursor={{ fill: "var(--action)", fillOpacity: 0.12 }} isAnimationActive={false} />
             <Bar dataKey="genuine" stackId="all" fill="var(--ink)" isAnimationActive={false} />
+            <Bar dataKey="unjudged" stackId="all" fill="var(--line-strong)" isAnimationActive={false} />
             <Bar dataKey="filtered" stackId="all" fill="var(--filtered)" radius={[2, 2, 0, 0]} isAnimationActive={false}>
               <LabelList content={({ x, y, width, index }) => index !== at ? null : (
                 <text x={Number(x) + Number(width) / 2} y={Number(y) - 8} fontSize={14} fontWeight={700} fill="var(--ink)" stroke="var(--sheet)" strokeWidth={5} paintOrder="stroke" textAnchor={share > 0.7 ? "end" : share < 0.3 ? "start" : "middle"}>{peak.total} in the week of {date(peak.start, { month: "short", day: "numeric" })}</text>
@@ -37,8 +38,8 @@ export default function WeeklyChart({ weeks }: { weeks: Week[] }) {
       </div>
       <table className="sr">
         <caption>Reviews per week</caption>
-        <thead><tr><th>Week of</th><th>Genuine</th><th>Filtered out</th></tr></thead>
-        <tbody>{weeks.filter((w) => w.total).map((w) => <tr key={w.week}><td>{long(w.start)}</td><td>{w.genuine}</td><td>{w.filtered}</td></tr>)}</tbody>
+        <thead><tr><th>Week of</th><th>Genuine</th><th>Filtered out</th><th>Not judged</th></tr></thead>
+        <tbody>{weeks.filter((w) => w.total).map((w) => <tr key={w.week}><td>{long(w.start)}</td><td>{w.genuine}</td><td>{w.filtered}</td><td>{w.unjudged}</td></tr>)}</tbody>
       </table>
     </>
   );

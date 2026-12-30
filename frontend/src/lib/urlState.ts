@@ -16,11 +16,13 @@ export const DIRECTORY = {
 
 export const EVIDENCE = {
   ids: text, q: text, has_photos: one("", "true"),
-  verdict: one("genuine", "filtered", "all", "genuine_detailed", "genuine_brief", "staff_solicited", "ai_generated", "generic", "empty", "suspicious", "unscored"),
+  verdict: one("genuine", "filtered", "all", "judged", "genuine_detailed", "genuine_brief", "staff_solicited", "ai_generated", "generic", "empty", "suspicious", "unscored"),
   source: one("", "google", "yelp", "tripadvisor", "trustpilot"), stars: one("", "5", "4", "3", "2", "1"), fetch_bucket: one("", "low_star", "recent"),
   sort: one("newest", "oldest", "stars_low", "stars_high", "problem", "weight"), page: { fallback: "1" },
 } satisfies Spec;
 
+/** A Yelp business id, as the server recognises it. */
+export const YELP_ID = /^(?=.*[A-Z0-9_])[\w-]{22}$/;
 const PAGE = /^[1-9]\d{0,3}$|^10000$/;
 
 export function readState<S extends Spec>(spec: S, params: URLSearchParams): StateOf<S> {
@@ -55,7 +57,7 @@ export function placeRequestFor(key: string): PlaceBody | null {
   if (/^0x[0-9a-f]+_0x[0-9a-f]+$/.test(key)) return { pick: { id: key.replace("_", ":") } };
   if (key.startsWith("yelp_")) {
     const id = key.slice(5);
-    return { q: /^(?=.*[A-Z0-9_])[\w-]{22}$/.test(id) ? id : `https://www.yelp.com/biz/${id}` };
+    return { q: YELP_ID.test(id) ? id : `https://www.yelp.com/biz/${id}` };
   }
   return null;
 }

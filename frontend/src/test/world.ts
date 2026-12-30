@@ -10,8 +10,9 @@ export function serve(routes: Record<string, unknown>) {
     calls.push({ path: url.pathname, query: url.searchParams, body: String(init?.body ?? "") });
     const answer = routes[url.pathname];
     if (answer === undefined) return new Response(JSON.stringify({ error: "Not here." }), { status: 404 });
-    if (answer instanceof Response) return answer.clone();
-    return new Response(JSON.stringify(typeof answer === "function" ? answer(url.searchParams, init) : answer));
+    const found = await (typeof answer === "function" ? answer(url.searchParams, init) : answer);
+    if (found instanceof Response) return found.clone();
+    return new Response(JSON.stringify(found));
   }) as typeof fetch;
   return calls;
 }
@@ -32,11 +33,11 @@ const stars = { "1": 0, "2": 2, "3": 0, "4": 0, "5": 1 };
 
 export const result = (more: Partial<Result> = {}): Result => ({
   place_key: "ChIJcafe", generated_at: "2026-11-17T10:00:00+00:00", place, brief: brief(), reddit: [], warnings: [], sources: [{ ...listing("google", "ChIJcafe"), reviews_read: 3 }],
-  numbers: { listed_rating: 4.5, reviews_total: 3, genuine_count: 2, noise_filtered_count: 1, unscored_count: 0, verdict_counts: {}, judge_model: "jev-1.16.0" },
+  numbers: { listed_rating: 4.5, reviews_total: 3, genuine_count: 2, noise_filtered_count: 1, unscored_count: 0, read_total: 3, filtered_total: 1, targeted_low_star_reviews_read: 0, verdict_counts: {}, judge_model: "jev-1.16.0" },
   evidence: { timeline_weekly: [], star_distribution: { all: stars, genuine: stars }, forensics_summary: {}, rating_transparency: { all_reviews: 3, genuine_only: 2, weighted: 2.5, genuine_without_4_star: 2, photo_backed_genuine: null, per_source: {} } }, ...more,
 });
 
 export const job = (more: Partial<Job> = {}): Job => ({
   job_id: "run1", place_key: "ChIJcafe", stage: "ready", label: "", done: 0, total: 0, error: null, place, sources: [listing("google", "ChIJcafe", { selected: true })], searching: [], unsearched: [], sample: null,
-  warnings: [], result: null, focused_brief: null, pangram_resume_token: null, ...more,
+  warnings: [], result: null, focused_brief: null, focused_report: null, pangram_resume_token: null, pangram_open: false, ...more,
 });

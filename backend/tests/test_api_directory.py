@@ -1,0 +1,82 @@
+import asyncio
+
+import httpx
+
+from hamsa_backend.app import create_app
+
+from .fakes import GLASS, HOTEL
+
+
+async def test_directory_result_and_reviews(api):
+    for ident in (HOTEL, GLASS):
+        assert (await api.run(await api.ready(q=ident)))["stage"] == "done"
+    everything = (await api.get("/api/directory")).json()
+    assert {x["place_key"] for x in everything["results"]} == {GLASS, HOTEL} and everything["total"] == 2
+    assert (await api.get("/api/recent")).json() == everything
+    hotels = (await api.get("/api/directory", category="hotel", verdict="proceed_with_precautions", min_inflation_gap=0.5, city="San Jose")).json()
+    assert [(x["name"], x["inflation_gap"], x["sources"]) for x in hotels["results"]] == [("Hotel Valencia", 0.9, ["google", "yelp", "tripadvisor"])]
+    assert (await api.get("/api/directory", max_inflation_gap=0.5)).json()["total"] == 0
+    page = (await api.get(f"/api/result/{HOTEL}/reviews", verdict="genuine", source="google", fetch_bucket="low_star", page_size=5)).json()
+    assert page["total"] > 0 and {r["verdict"] for r in page["results"]} == {"genuine_detailed"} and {r["fetch_bucket"] for r in page["results"]} == {"low_star"}
+    assert page["results"][0]["forensics"] and page["results"][0]["scores"]
+
+
+async def test_bad_filters_are_refused(api):
+    for bad in ({"sort": "name; DROP TABLE briefs"}, {"page_size": 1000}, {"page": 0}, {"verdict": "nice"}):
+        assert (await api.get("/api/directory", **bad)).status_code == 422
+    assert (await api.get("/api/result/nowhere")).status_code == 404
+    assert (await api.get("/api/result/nowhere/reviews")).status_code == 404
+
+
+async def test_headers_and_body_limit(api):
+    r = await api.get("/api/health")
+    assert (r.headers["x-content-type-options"], r.headers["referrer-policy"], r.headers["x-frame-options"], r.headers["cache-control"]) == ("nosniff", "no-referrer", "DENY", "no-store")
+    big = await api.post("/api/estimate", {"job": "x" * 40_000})
+    assert big.status_code == 413 and big.headers["x-frame-options"] == "DENY"
+
+    async def chunks():
+        yield b"{}"
+
+    assert (await api.http.post("/api/estimate", content=chunks())).status_code == 411
+
+
+async def test_a_run_cannot_start_twice_and_the_server_has_a_limit(api, world):
+    world.gate = asyncio.Event()
+    jobs = [await api.ready(pick={"id": HOTEL}) for _ in range(5)]
+    first, second = await asyncio.gather(api.start(jobs[0]), api.start(jobs[0]))
+    assert sorted((first.status_code, second.status_code)) == [200, 409]
+    for j in jobs[1:4]:
+        assert (await api.start(j)).status_code == 200
+    assert (await api.start(jobs[4])).status_code == 429
+    world.gate.set()
+    for j in jobs[:4]:
+        assert (await api.wait(j["job_id"], "done", "error"))["stage"] == "done"
+
+
+async def test_sources_must_come_from_the_job(api):
+    job = await api.ready(pick={"id": HOTEL})
+    assert (await api.start(job, sources=[{"source": "google", "id": GLASS}])).status_code == 400
+    twice = [{"source": "google", "id": HOTEL}] * 2
+    assert "one listing per review site" in (await api.start(job, sources=twice)).text
+
+
+async def test_a_failed_run_can_be_started_again(api, world):
+    job = await api.ready(pick={"id": HOTEL})
+    world.fail["api.x.ai"] = 500
+    assert (await api.run(job))["stage"] == "error"
+    calls = len(world.used("litescrape.google.maps.reviews"))
+    world.fail.clear()
+    assert (await api.run(job))["stage"] == "done"
+    assert len(world.used("litescrape.google.maps.reviews")) == calls  # reviews already read are reused
+
+
+async def test_a_restart_ends_the_run_and_keeps_the_briefs(world, settings, pangram, api):
+    kept = await api.run(await api.ready(q=GLASS))
+    world.gate = asyncio.Event()
+    job = await api.ready(pick={"id": HOTEL})
+    await api.start(job)
+    again = create_app(settings, world.transport(), pangram.client)  # a second process on the same database
+    async with again.router.lifespan_context(again), httpx.AsyncClient(transport=httpx.ASGITransport(again), base_url="http://test") as client:
+        found = (await client.get(f"/api/job/{job['job_id']}")).json()
+        assert found["stage"] == "error" and "restarted" in found["error"]
+        assert (await client.get(f"/api/result/{GLASS}")).json() == kept["result"]

@@ -27,8 +27,8 @@ function Run({ id }: { id: string }) {
   useEffect(() => { if (job?.stage === "done" || job?.stage === "error") rememberCheck(job); }, [job]);
   useEffect(() => {
     if (!done || !job) return;
-    // A private brief is found through its run; a public one stands on its own
-    navigate(`/brief/${job.place_key}${job.focused_brief ? `?job=${job.job_id}` : ""}`, { replace: true });
+    // A private brief is found through its run; a public one stands on its own, and notes on this run's bill go to this visitor only
+    navigate(`/brief/${job.place_key}${job.focused_brief ? `?job=${job.job_id}` : ""}`, { replace: true, state: { notes: job.warnings.filter((w) => !job.result?.warnings.includes(w)) } });
   }, [done, job, navigate]);
 
   const working = job?.stage === "working" || (job?.stage === "error" && !setupAgain);

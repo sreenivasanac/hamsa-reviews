@@ -26,7 +26,7 @@ export const brief = (more: Partial<Brief> = {}): Brief => ({
   who_it_suits: null, source_comparison: null, community_notes: null, visit_purpose: null, is_public_brief: true, verdict_provider: "grok", verdict_model: "grok-4.7", ...more,
 });
 
-export const review = (id: string): Review => ({ id, source: "google", date: "2026-11-01", stars: 2, title: null, text: `Text of ${id}`, verdict: "genuine_detailed", link: null, author: null, photos: null, owner_reply: null, forensics: null, scores: null, pangram: null });
+export const review = (id: string): Review => ({ id, source: "google", date: "2026-11-01", stars: 2, title: null, text: `Text of ${id}`, verdict: "genuine_detailed", link: null, fetch_bucket: "recent", author: null, photos: null, owner_reply: null, forensics: null, scores: null, pangram: null });
 
 const place = { name: "Cafe", address: "1 Main St", city: "Gilroy", category: "Cafe", link: null };
 const stars = { "1": 0, "2": 2, "3": 0, "4": 0, "5": 1 };
@@ -39,5 +39,5 @@ export const result = (more: Partial<Result> = {}): Result => ({
 
 export const job = (more: Partial<Job> = {}): Job => ({
   job_id: "run1", place_key: "ChIJcafe", stage: "ready", label: "", done: 0, total: 0, error: null, place, sources: [listing("google", "ChIJcafe", { selected: true })], searching: [], unsearched: [], sample: null,
-  warnings: [], result: null, focused_brief: null, focused_report: null, pangram_resume_token: null, pangram_open: false, ...more,
+  warnings: [], result: null, focused_brief: null, focused_report: null, pangram_resume_token: null, pangram_check: null, ...more,
 });

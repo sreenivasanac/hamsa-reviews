@@ -6,7 +6,8 @@ import pytest
 from pangram import Pangram
 
 from hamsa_backend.errors import ProviderError, UserError
-from hamsa_backend.pangram_client import PangramCheck, content_hash, described, resume_token
+from hamsa_backend.pangram_client import PangramCheck, content_hash, described, open_check, resume_token
+from hamsa_backend.verdict import synthesize
 
 from .fakes import HOTEL, FakePangram, bulk_error
 from .helpers import review
@@ -41,7 +42,7 @@ async def test_only_fifty_words_or_more_are_sent(store, pangram):
 async def test_an_interrupted_check_is_resumed_not_paid_again(store, pangram):
     pangram.outcome = "running"
     token, found, warnings = await check(store, pangram, timeout=0)
-    assert found == {} and "already paid for" in warnings[0]
+    assert found == {} and "had not finished" in warnings[0]
     pangram.outcome = "succeeded"
     again, found, warnings = await check(store, pangram, token=token)
     assert again == token and len(found) == 3 and len(pangram.submitted) == 1
@@ -147,43 +148,21 @@ async def sdk_check(store, token):
     return await PangramCheck(store, Pangram(api_key="k"), token, 0).run(LONG, 10.0, "job", "P", quiet)
 
 
-async def test_a_receipt_this_account_cannot_open_is_kept_and_then_replaced(store, pangram, monkeypatch):
+async def test_a_receipt_this_account_cannot_open_is_kept(store, pangram, monkeypatch):
     pangram.outcome = "running"
     token, _, _ = await check(store, pangram, timeout=0)
     asked = connect(monkeypatch, get=lambda url: Answer(404, "not found"))
-    found, warnings = await sdk_check(store, resume_token(store, token))
-    assert found == {} and len(asked) == 1  # one look, and nothing bought without saying so first
-    assert len(warnings) == 1 and "cannot open" in warnings[0] and "billed again" in warnings[0] and "SECRET" not in warnings[0]
+    for looks in (1, 2):  # however often it is tried: nothing is bought by a run that came to collect
+        found, warnings = await sdk_check(store, resume_token(store, token))
+        assert found == {} and len(asked) == looks and [a[0] for a in asked] == ["get"] * looks
+        assert warnings == ["The Pangram check could not be opened, so this brief was written without it."]
+        assert open_check(store, token) == {"status": "unavailable", "usd": 0.12}
 
     # back with the key that paid: the same job is still there
     assert resume_token(store, token) == token
     pangram.outcome = "succeeded"
     _, found, warnings = await check(store, pangram, token=token)
     assert len(found) == 3 and warnings == [] and len(pangram.submitted) == 1
-
-
-async def test_after_that_warning_the_next_run_starts_its_own_check(store, pangram, monkeypatch):
-    pangram.outcome = "running"
-    token, _, _ = await check(store, pangram, timeout=0)
-    results = {}
-
-    def get(url):
-        if url.endswith("/balance"):
-            return Answer(200, CREDIT)
-        if "bulk-1" in url:
-            return Answer(404, "not found")
-        if "/results" in url:
-            return Answer(200, {"bulk_id": "new", "offset": 0, "limit": 1000, "total_items": 3, "failed_items": [], "items": results["items"]})
-        return Answer(200, {"bulk_id": "new", "status": "succeeded", "total_items": 3, "completed_items": 3})
-
-    asked = connect(monkeypatch, get=get, post=lambda url: Answer(202, {"bulk_id": "new", "status": "queued", "total_items": 3, "accepted_items": 3, "failed_items": []}))
-    await sdk_check(store, token)
-    assert not [a for a in asked if a[0] == "post"]
-    results["items"] = [{"id": content_hash(r["text"]), "index": n, "task_id": "t", "stage": "done", "error": None, "result": {"prediction_short": "AI"}} for n, r in enumerate(LONG)]
-    found, warnings = await sdk_check(store, resume_token(store, token))
-    sent = [a for a in asked if a[0] == "post"]
-    assert len(sent) == 1 and len(found) == 3 and warnings == []
-    assert sent[0][2]["headers"]["Idempotency-Key"] != pangram.submitted[0][1]  # or Pangram would hand back the lost job
 
 
 @pytest.mark.parametrize("status,said", [(401, "not accepted"), (402, "no credit left"), (429, "rate limiting")])
@@ -213,22 +192,20 @@ async def test_a_run_never_costs_more_than_the_estimate_for_the_same_job(api, wo
     assert 0 < spent <= next(p["max_usd"] for p in quote["providers"] if p["provider"] == "pangram")
 
 
-async def test_a_replacement_check_keeps_the_first_receipt(store, pangram):
+async def test_a_new_check_keeps_the_first_receipt(store, pangram):
     pangram.outcome = "running"
     ann, _, _ = await check(store, pangram, key="ann", timeout=0)
     other = [review(9, text="different " * 55)]
-    announced = []
-    for _ in range(2):
-        await PangramCheck(store, pangram.client("bob"), resume_token(store, ann), 0, timeout=0, on_new_token=announced.append).run(other, 10.0, "job", "P", quiet)
-    assert [k for k, _, _ in pangram.submitted] == ["ann", "bob"] and len(announced) == 1 and announced[0] != ann
+    bob, _, _ = await check(store, pangram, key="bob", reviews=other, timeout=0)
+    assert [k for k, _, _ in pangram.submitted] == ["ann", "bob"] and bob != ann
     pangram.outcome = "succeeded"
     _, found, warnings = await check(store, pangram, key="ann", token=ann)
     assert len(found) == 3 and warnings == []
-    token, found, warnings = await check(store, pangram, key="bob", token=announced[0], reviews=other)
-    assert token == announced[0] and len(found) == 1 and warnings == [] and len(pangram.submitted) == 2
+    token, found, warnings = await check(store, pangram, key="bob", token=bob, reviews=other)
+    assert token == bob and len(found) == 1 and warnings == [] and len(pangram.submitted) == 2
 
 
-async def test_a_run_that_starts_a_new_check_returns_its_new_token(api, app, world, pangram):
+async def test_only_a_run_without_the_receipt_buys_a_new_check(api, app, world, pangram):
     short = world.body
     world.body = lambda i, stars: short(i, stars) + " word" * 60
     options = {"sources": [{"source": "google", "id": HOTEL}], "use_pangram": True}
@@ -236,9 +213,9 @@ async def test_a_run_that_starts_a_new_check_returns_its_new_token(api, app, wor
     old, _, _ = await check(app.state.store, pangram, timeout=0)
     pangram.outcome = "succeeded"
     first = await api.run(await api.ready(pick={"id": HOTEL}), pangram_resume_token=old, **options)
-    assert first["pangram_resume_token"] == old and any("cannot open" in w for w in first["warnings"])
-    second = await api.run(await api.ready(pick={"id": HOTEL}), pangram_resume_token=old, **options)
-    assert second["stage"] == "done" and second["pangram_resume_token"] not in (None, old)
+    assert first["pangram_resume_token"] == old and first["pangram_check"]["status"] == "unavailable" and len(pangram.submitted) == 1
+    second = await api.run(await api.ready(pick={"id": HOTEL}), **options)
+    assert len(pangram.submitted) == 2 and second["stage"] == "done" and second["pangram_resume_token"] not in (None, old)
     assert app.state.store.pangram_receipt(content_hash(old))["bulk_id"] == "bulk-1"
 
 
@@ -318,12 +295,41 @@ async def test_the_judge_reads_the_whole_check_and_its_caveat(api, world, pangra
 
 
 async def test_a_run_says_whether_its_pangram_check_can_still_be_collected(api, pangram, monkeypatch):
-    """The visitor's next run skips the credit check only for a check that is already paid."""
     monkeypatch.setattr("hamsa_backend.pangram_client.c.PANGRAM_MIN_WORDS", 5)
     pangram.outcome = "running"
     pangram.on_poll = lambda _: (_ for _ in ()).throw(ValueError("Error returned by API: [500] later"))
     slow = await api.run(await api.ready(pick={"id": HOTEL}), use_pangram=True)
-    assert slow["stage"] == "done" and slow["pangram_resume_token"] and slow["pangram_open"] is True
+    assert slow["stage"] == "done" and slow["pangram_resume_token"] and slow["pangram_check"]["status"] == "submitted"
     pangram.outcome, pangram.on_poll = "succeeded", None
     again = await api.run(await api.ready(pick={"id": HOTEL}), use_pangram=True, pangram_resume_token=slow["pangram_resume_token"])
-    assert again["pangram_open"] is False and len(pangram.submitted) == 1
+    assert again["pangram_check"] is None and len(pangram.submitted) == 1
+
+
+async def test_an_unanswered_submission_is_repeated_as_it_was_whatever_the_next_run_reads(api, world, pangram):
+    short = world.body
+    world.body = lambda i, stars: short(i, stars) + " word" * 60
+    options = {"sources": [{"source": "google", "id": HOTEL}], "use_pangram": True}
+    pangram.on_submit = lambda: (_ for _ in ()).throw(ConnectionError("reply lost"))
+    job = await api.ready(pick={"id": HOTEL})
+    lost = await api.run(job, per_site=100, **options)
+    sent = pangram.submitted[0][2]
+    assert lost["stage"] == "error" and lost["pangram_check"] == {"status": "pending", "usd": pytest.approx(0.04 * len(sent))}
+    pangram.on_submit = None
+    again = await api.run(job, per_site=500, pangram_resume_token=lost["pangram_resume_token"], **options)
+    assert again["stage"] == "done" and again["pangram_check"] is None and len(pangram.submitted) == 1
+    assert any("were not part of the Pangram check" in w for w in again["warnings"])
+
+
+async def test_a_public_brief_says_nothing_about_this_visitors_bill(api, world, pangram, monkeypatch):
+    monkeypatch.setattr("hamsa_backend.pangram_client.c.PANGRAM_MIN_WORDS", 5)
+    pangram.on_poll = lambda _: (_ for _ in ()).throw(ConnectionError("later"))
+
+    async def twice(*args, **kw):
+        brief, _ = await synthesize(*args, **kw)
+        return brief, ["Grok was asked twice; the brief may have cost about double the estimate."]
+
+    monkeypatch.setattr("hamsa_backend.jobs.synthesize", twice)
+    done = await api.run(await api.ready(pick={"id": HOTEL}), use_pangram=True)
+    public = (await api.get(f"/api/result/{HOTEL}")).json()["warnings"]
+    assert public == ["Pangram stopped answering, so this brief was written without it."]
+    assert any("double" in w for w in done["warnings"]) and done["pangram_check"]["status"] == "submitted"

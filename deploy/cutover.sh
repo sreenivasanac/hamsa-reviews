@@ -11,8 +11,8 @@ SEED=${1:?"Usage: ./deploy/cutover.sh SEED_DIR"}
 [ ! -s "$SEED/hamsa.db-wal" ] || { echo "$SEED/hamsa.db still has a write-ahead log. Stop its server and run: sqlite3 $SEED/hamsa.db 'PRAGMA wal_checkpoint(TRUNCATE);'"; exit 1; }
 (cd frontend && pnpm install --frozen-lockfile && pnpm build)
 [ -f frontend/dist/index.html ] || { echo "frontend/dist is missing: the build made nothing."; exit 1; }
-ssh "$HOST" "! grep -q 'uvicorn hamsa_backend.app:app' /etc/systemd/system/real-reviews.service && mkdir -p apps/real-reviews-v2/data" ||
+ssh "$HOST" "! grep -q 'uvicorn hamsa_backend.app:app' /etc/systemd/system/real-reviews.service && mkdir -p apps/real-reviews-v2/data && chmod 700 apps/real-reviews-v2/data" ||
   { echo "Nothing was changed: the server already runs v2 (use ./deploy.sh), or it did not answer."; exit 1; }
 rsync -az --delete --exclude-from deploy/rsync-exclude ./ "$HOST:apps/real-reviews-v2/"
-rsync -az --delete "$SEED/" "$HOST:apps/real-reviews-v2/data/"
+rsync -az --delete "$SEED/hamsa.db" "$SEED/photos" "$HOST:apps/real-reviews-v2/data/" # and nothing else that lies there
 ssh "$HOST" 'sh apps/real-reviews-v2/deploy/cutover-server.sh </dev/null'

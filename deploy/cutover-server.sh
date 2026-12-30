@@ -18,14 +18,20 @@ code() { rsync -a --delete --exclude /data --exclude .env --exclude .venv "$1/" 
 
 # 1. v2 beside v1, on a copy of the seeded briefs and without any key, since nothing is fetched
 [ -f "$APP/.env" ] || { echo "$APP/.env is missing."; exit 1; }
-systemd-analyze verify "$NEW/deploy/real-reviews.service" 2>&1 | grep -E 'real-reviews.service:[0-9]+:' && { echo "The new service file is not valid."; exit 1; }
+chmod -R u=rwX,go= "$NEW/data" # kept by the copies below; the service's UMask only covers files it makes itself
 (cd "$NEW" && "$UV" sync --frozen --no-dev)
-cp -R "$NEW/data" "$NEW/data-check"
-(cd "$NEW"; HAMSA_DATA_DIR="$NEW/data-check" exec .venv/bin/uvicorn hamsa_backend.app:app --host 127.0.0.1 --port "$SPARE_PORT" --no-access-log) &
+TRY=$(mktemp -d) # outside the code, readable by this user only
+trap 'rm -rf "$TRY"' EXIT
+# the service itself, pointed at the program just installed beside v1. Without --recursive-errors the exit status hides warnings
+sed 's#/apps/real-reviews/#/apps/real-reviews-v2/#' "$NEW/deploy/real-reviews.service" > "$TRY/real-reviews.service"
+systemd-analyze verify --recursive-errors=no "$TRY/real-reviews.service" || { echo "The new service file is not valid. v1 is untouched."; exit 1; }
+cp -R "$NEW/data" "$TRY/data"
+(cd "$NEW"; HAMSA_DATA_DIR="$TRY/data" exec .venv/bin/uvicorn hamsa_backend.app:app --host 127.0.0.1 --port "$SPARE_PORT" --no-access-log) &
 TRIAL=$!
-trap 'kill "$TRIAL" 2>/dev/null || true; rm -rf "$NEW/data-check"' EXIT
+trap 'kill "$TRIAL" 2>/dev/null || true; rm -rf "$TRY"' EXIT
 healthy "$SPARE_PORT" || { echo "v2 did not start. v1 is untouched."; exit 1; }
-curl -fsS "http://127.0.0.1:$SPARE_PORT/api/directory" | grep -q '"place_key"' || { echo "The seed has no public brief. v1 is untouched."; exit 1; }
+python3 "$NEW/deploy/check_briefs.py" "$SPARE_PORT" > "$TRY/roster" || { echo "The seed is not complete. v1 is untouched."; exit 1; }
+cat "$TRY/roster"
 curl -fsS "http://127.0.0.1:$SPARE_PORT/" | grep -q '<div id="root"' || { echo "v2 does not serve its pages. v1 is untouched."; exit 1; }
 kill "$TRIAL"; wait "$TRIAL" 2>/dev/null || true
 
@@ -47,7 +53,7 @@ back() {
   sudo systemctl daemon-reload
   sudo nginx -t && sudo systemctl reload nginx
   sudo systemctl restart real-reviews
-  rm -rf "$NEW/data-check"
+  rm -rf "$TRY"
   mv "$OLD" "$OLD-failed-$(date +%Y%m%d%H%M%S)"
   systemctl is-active real-reviews
   exit 1
@@ -57,13 +63,16 @@ sudo cp "$NEW/deploy/reviews.pragnyalabs.com.conf" "$SITE"
 sudo nginx -t
 code "$NEW" "$APP"
 mkdir -p "$APP/data"
-rsync -a "$NEW/data/" "$APP/data/" # beside v1's own files, which stay
+chmod 700 "$APP/data"
+rm -f "$APP/data/hamsa.db-wal" "$APP/data/hamsa.db-shm" # of a failed earlier try: they would be read into the new database
+rsync -a "$NEW/data/hamsa.db" "$NEW/data/photos" "$APP/data/" # beside v1's own files, which stay
 (cd "$APP" && "$UV" sync --frozen --no-dev)
 sudo cp "$NEW/deploy/real-reviews.service" "$UNIT"
 sudo systemctl daemon-reload
 sudo systemctl restart real-reviews
 healthy 8040
+python3 "$NEW/deploy/check_briefs.py" 8040 "$TRY/roster" >/dev/null
 sudo systemctl reload nginx
 trap - EXIT INT TERM HUP
-rm -rf "$NEW"
+rm -rf "$NEW" "$TRY"
 echo "v2 is live. v1 is kept in $OLD."

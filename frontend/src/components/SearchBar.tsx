@@ -27,7 +27,7 @@ export function SearchBar({ onDailyLimit }: { onDailyLimit: () => void }) {
   const session = useRef(newSession());
   const { start, busy, error, clear } = useStartRun();
   const typed = text.trim();
-  const wanted = typed.length >= MIN_CHARS && !isLink(typed) && !picked;
+  const wanted = typed.length >= MIN_CHARS && !isLink(typed) && !(picked && !error); // a pick that failed is a search again
   const domain = isDomain(typed);
   const asked = `${typed}\n${near.trim()}`;
   const found = wanted && answer?.to === asked ? answer : null; // never the matches of an earlier name or place

@@ -40,7 +40,7 @@ async def test_the_promised_hours_start_when_the_run_ends_and_never_cut_it_short
 async def test_a_private_run_brings_its_own_numbers_and_charts(api):
     done = await api.run(await api.ready(pick={"id": HOTEL}), visit_purpose="a wedding")
     report = done["focused_report"]
-    assert done["result"] is None and set(report) == {"sources", "numbers", "evidence", "reddit"}
+    assert done["result"] is None and set(report) == {"sources", "numbers", "evidence", "reddit", "warnings"}
     assert report["evidence"]["timeline_weekly"] and report["numbers"]["judge_model"] == "jev-1.16.0"
     assert {s["source"] for s in report["sources"]} == {"google", "yelp", "tripadvisor"}
     public = await api.run(await api.ready(pick={"id": HOTEL}))

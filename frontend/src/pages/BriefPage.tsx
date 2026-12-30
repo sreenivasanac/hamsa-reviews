@@ -13,6 +13,7 @@ import { quotedIds } from "@/lib/brief";
 import { APP_NAME, REVIEW_PAGE, RUN_KEPT, SOURCE_SHORT, TIERS } from "@/lib/constants";
 import { copyText } from "@/lib/copy";
 import { day, number } from "@/lib/format";
+import { earlierCheck, openChecks } from "@/lib/receipts";
 import { placeRequestFor } from "@/lib/urlState";
 import { useQuery } from "@/lib/useQuery";
 import { useStartRun } from "@/lib/useStartRun";
@@ -36,6 +37,7 @@ function Report({ placeKey, job }: { placeKey: string; job: string | null }) {
   // A brief written on this page for this visit: kept here only, so it goes with the page
   const [own, setOwn] = useState<{ n: number; brief: Brief; warnings: string[] } | null>(null);
   const [showOwn, setShowOwn] = useState(true);
+  const [runNotes] = useState(() => (location.state as { notes?: string[] } | null)?.notes ?? []); // from the run that just ended in this tab
   // Kept here and not in the Brief tab, which goes away while its evidence is read
   const [asked, setAsked] = useState<Asked | null>(null);
   const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
@@ -113,7 +115,9 @@ function Report({ placeKey, job }: { placeKey: string; job: string | null }) {
       <Link to={at("evidence")} aria-current={evidence ? "page" : undefined}>Evidence</Link>
     </nav>
   );
-  const warnings = job ? live!.warnings : result!.warnings;
+  const coverage = report.warnings; // what the reviews were read without: the same for every brief written from them
+  const warnings = own && showOwn ? [...coverage, ...own.warnings] : job ? live!.warnings : [...coverage, ...runNotes];
+  const check = live ? earlierCheck(live) : openChecks.get(placeKey);
 
   return (
     <Shell tone={tone} foot={<>{readOn && `Read ${day(readOn)}. `}{judge ? `Judged by ${judge}, written by ${brief.verdict_model}.` : `Written by ${brief.verdict_model}.`}</>} band={
@@ -143,14 +147,17 @@ function Report({ placeKey, job }: { placeKey: string; job: string | null }) {
     }>
       {evidence ? (
         <>
-          {!!warnings.length && !params.get("ids") && <div className="wrap"><Note title={warnings[0]!}>{warnings.slice(1).join(" ")} The numbers below use what was read.</Note></div>}
+          {!!coverage.length && !params.get("ids") && <div className="wrap"><Note title={coverage[0]!}>{coverage.slice(1).join(" ")} The numbers below use what was read.</Note></div>}
           <EvidenceView placeKey={placeKey} job={job} brief={brief} report={report} />
         </>
       ) : (
         <>
-          <Notes brief={brief} warnings={own && showOwn ? own.warnings : warnings} memoryOnly={!!own && showOwn} other={
+          <Notes brief={brief} warnings={warnings} memoryOnly={!!own && showOwn} other={
             own ? <Button onClick={() => setShowOwn((x) => !x)}>{showOwn ? (job ? "Earlier brief" : "Public brief") : "Show it"}</Button> : job && result ? <Link className="btn" to={`/brief/${placeKey}`}>Public brief</Link> : undefined
           } hidden={own && !showOwn ? own.brief : null} />
+          {check && <div className="wrap"><Note tone="blue" title="Your Pangram check is still open.">{check.status === "unavailable"
+            ? "The last key could not open it: it belongs to another account, or has expired. Run again with the key that started it, or choose a new check there."
+            : "Run again with the same key to collect it. It is not billed twice."}</Note></div>}
           <BriefView key={whose} brief={brief} reddit={report.reddit} ticks={ticks} quoted={quoted.data ?? new Map()} genuine={genuine.data?.results ?? null} job={job}
             side={thin ? null : <RefocusPanel placeKey={placeKey} job={job} hasPublic={!!result} asked={asked} onAsk={ask} onForget={() => setAsked(null)} />} />
         </>

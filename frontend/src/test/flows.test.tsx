@@ -54,6 +54,19 @@ it("does not search again for the name it has just filled in", async () => {
   expect(calls.filter((c) => c.path === "/api/suggest").map((c) => c.query.get("q"))).toEqual(["caf"]);
 });
 
+it("lets a pick that failed be searched and chosen again", async () => {
+  const calls = serve({ ...home, "/api/suggest": cafe, "/api/place": () => new Response(JSON.stringify({ error: "The review site did not answer." }), { status: 502 }) });
+  open("/");
+  await userEvent.type(name(), "caf");
+  await userEvent.click(await screen.findByRole("option", { name: /Cafe/ }));
+  await screen.findByText("The review site did not answer.");
+  await userEvent.type(screen.getByLabelText("Near"), "Gilroy");
+  await userEvent.click(screen.getByRole("button", { name: "Look it up" }));
+  await userEvent.click(await screen.findByRole("option", { name: /Cafe/ }));
+  await waitFor(() => expect(calls.filter((c) => c.path === "/api/place")).toHaveLength(2));
+  expect(calls.filter((c) => c.path === "/api/suggest").at(-1)!.query.get("near")).toBe("Gilroy");
+});
+
 it.each([["the name", () => userEvent.type(name(), " north{Enter}")], ["the place", async () => { await userEvent.type(screen.getByLabelText("Near"), "Gilroy"); await userEvent.type(name(), "{Enter}"); }]])(
   "never picks a match of the search before when %s has changed", async (_, change) => {
     const calls = serve({ ...home, "/api/suggest": (q: URLSearchParams) => (q.get("q") === "cafe" && !q.get("near") ? cafe : new Promise(() => {})), "/api/place": job() });
@@ -166,7 +179,7 @@ it("waits for the Pangram credit before a new paid check, and lets it be asked a
 
 it("carries an open Pangram check into the next run, in memory only", async () => {
   const stored = vi.spyOn(Storage.prototype, "setItem");
-  const done = job({ stage: "done", result: result(), warnings: ["Pangram has not finished yet."], pangram_resume_token: "RECEIPT", pangram_open: true });
+  const done = job({ stage: "done", result: result(), warnings: ["Pangram has not finished yet."], pangram_resume_token: "RECEIPT", pangram_check: { status: "submitted", usd: 0.4 } });
   const calls = setup({
     "/api/job/run1": done, "/api/result/ChIJcafe": result(), "/api/place": job({ job_id: "run2" }), "/api/job/run2": job({ job_id: "run2" }),
     "/api/pangram/balance": { available_balance_usd: 0, sufficient_for_estimate: false },
@@ -182,6 +195,46 @@ it("carries an open Pangram check into the next run, in memory only", async () =
   expect(calls.filter((c) => (c.path + c.query + c.body).includes("RECEIPT")).map((c) => c.path)).toEqual(["/api/analyze"]);
   expect(stored).not.toHaveBeenCalled();
   expect(address() + document.body.innerHTML).not.toContain("RECEIPT");
+});
+
+it("asks for the credit again when the Pangram check is switched off and on", async () => {
+  let answer: () => unknown = () => ({ available_balance_usd: 5, sufficient_for_estimate: true });
+  const calls = setup({ "/api/pangram/balance": () => answer() });
+  open("/run/run1");
+  const check = await screen.findByLabelText(/Check long reviews/);
+  await userEvent.click(check);
+  await fillKeys("Jev", "Grok", "Pangram");
+  await waitFor(async () => expect(await runButton()).toHaveProperty("disabled", false));
+  await userEvent.click(check);
+  await waitFor(async () => expect(await runButton()).toHaveProperty("disabled", false)); // priced without it
+  answer = () => new Promise(() => {});
+  await userEvent.click(check);
+  await waitFor(() => expect(calls.filter((c) => c.path === "/api/pangram/balance")).toHaveLength(2));
+  expect(await runButton()).toHaveProperty("disabled", true);
+});
+
+it("collects an unanswered Pangram check by default, and buys a new one only when asked and with enough credit", async () => {
+  const stopped = job({ stage: "error", error: "Pangram did not answer.", pangram_resume_token: "RECEIPT", pangram_check: { status: "pending", usd: 1.2 }, sources: [listing("google", "ChIJcafe", { selected: true, reviews: 2000 })] });
+  let credit = false;
+  const calls = setup({ "/api/pangram/balance": () => ({ available_balance_usd: 0, sufficient_for_estimate: credit }) }, stopped);
+  open("/run/run1");
+  await userEvent.click(await screen.findByRole("button", { name: "Try again" }));
+  await fillKeys("Jev", "Grok", "Pangram");
+  expect(await screen.findByText(/sends that same one again, worth \$1\.20/)).toBeTruthy();
+  await waitFor(async () => expect(await runButton()).toHaveProperty("disabled", false));
+  expect(calls.filter((c) => c.path === "/api/estimate").some((c) => JSON.parse(c.body).verdict_provider === "grok" && JSON.parse(c.body).use_pangram)).toBe(false);
+  await userEvent.click(screen.getByLabelText(/Buy a new check/));
+  await screen.findByText(/Website credits do not count/);
+  expect(await runButton()).toHaveProperty("disabled", true);
+  credit = true;
+  await userEvent.click(screen.getByLabelText(/Collect the earlier check/));
+  await userEvent.click(screen.getByLabelText(/Buy a new check/));
+  await waitFor(async () => expect(await runButton()).toHaveProperty("disabled", false));
+  await userEvent.click(await runButton());
+  await waitFor(() => expect(calls.some((c) => c.path === "/api/analyze")).toBe(true));
+  const sent = JSON.parse(calls.find((c) => c.path === "/api/analyze")!.body);
+  expect(sent.use_pangram).toBe(true);
+  expect(sent).not.toHaveProperty("pangram_resume_token");
 });
 
 it("keeps the paid writer's price when the judge is switched to the free key and back", async () => {
@@ -200,6 +253,21 @@ it("keeps the paid writer's price when the judge is switched to the free key and
   expect(await (await writer()).findByText("$0.14")).toBeTruthy();
 });
 
+it("waits for a new price when a refocus is priced, canceled and priced again", async () => {
+  let answer: () => unknown = () => price(90);
+  const calls = serve({ "/api/result/ChIJcafe": result(), "/api/result/ChIJcafe/reviews": page("google:a"), "/api/estimate": () => answer(), "/api/result/ChIJcafe/refocus": () => new Promise(() => {}) });
+  open("/brief/ChIJcafe");
+  await userEvent.type(await screen.findByLabelText("What are you going there for?"), "A birthday");
+  await userEvent.click(screen.getByRole("button", { name: "Price a brief for this visit" }));
+  await screen.findByText(/about 2 minutes/);
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  answer = () => new Promise(() => {});
+  await userEvent.click(screen.getByRole("button", { name: "Price a brief for this visit" }));
+  await userEvent.type(screen.getByLabelText("Grok API key"), "k{Enter}");
+  expect(screen.getByRole("button", { name: "Write a brief for this visit" })).toHaveProperty("disabled", true);
+  expect(calls.some((c) => c.path.endsWith("/refocus"))).toBe(false);
+});
+
 // --- the brief --------------------------------------------------------------------
 it("offers the public address by hand when a private brief's link cannot be copied", async () => {
   vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: undefined }));
@@ -216,6 +284,32 @@ it("says on the public brief what it was written without", async () => {
   expect(await screen.findByText(/Yelp could not be read/)).toBeTruthy();
   expect(screen.getByText("Reddit could not be searched for this brief.")).toBeTruthy();
   expect(screen.queryByText(/No threads about this business/)).toBeNull();
+});
+
+it("tells only the visitor who paid about an open Pangram check and the writer's bill", async () => {
+  const shared = result({ warnings: ["Pangram stopped answering."] });
+  const done = job({ stage: "done", result: shared, warnings: ["Pangram stopped answering.", "Grok was asked twice."], pangram_resume_token: "RECEIPT", pangram_check: { status: "submitted", usd: 0.4 } });
+  serve({ "/api/job/run1": done, "/api/result/ChIJcafe": shared, "/api/result/ChIJcafe/reviews": page("google:a") });
+  open("/run/run1");
+  expect(await screen.findByText("Your Pangram check is still open.")).toBeTruthy();
+  expect(screen.getByText(/Grok was asked twice/)).toBeTruthy();
+  cleanup();
+  openChecks.clear(); // another visitor
+  open("/brief/ChIJcafe");
+  expect(await screen.findByText(/Pangram stopped answering/)).toBeTruthy();
+  expect(screen.queryByText(/still open|asked twice/)).toBeNull();
+});
+
+it("still says which site is missing on a brief written for one visit", async () => {
+  serve({ "/api/result/ChIJcafe": result({ warnings: ["Yelp could not be read."] }), "/api/result/ChIJcafe/reviews": page("google:a"), "/api/estimate": price(90),
+    "/api/result/ChIJcafe/refocus": { focused_brief: brief({ is_public_brief: false, visit_purpose: "A birthday" }), warnings: [] } });
+  open("/brief/ChIJcafe");
+  await userEvent.type(await screen.findByLabelText("What are you going there for?"), "A birthday");
+  await userEvent.click(screen.getByRole("button", { name: "Price a brief for this visit" }));
+  await screen.findByText(/about 2 minutes/);
+  await userEvent.type(screen.getByLabelText("Grok API key"), "k{Enter}");
+  await screen.findByText(/Written for “A birthday”/);
+  expect(screen.getByText(/Yelp could not be read/)).toBeTruthy();
 });
 
 it("keeps ticked questions when the reviews behind one are read", async () => {
@@ -249,8 +343,8 @@ it("prices a refocus as an estimate and keeps the one being written across tabs"
 
 // --- evidence ---------------------------------------------------------------------
 it("shows a private run its own charts and rating table", async () => {
-  const { sources, numbers, evidence } = result();
-  serve({ "/api/job/run1": job({ stage: "done", focused_brief: brief({ is_public_brief: false, visit_purpose: "A birthday" }), focused_report: { sources, numbers, evidence, reddit: [] } }), "/api/result/ChIJcafe/reviews": page("google:a") });
+  const { sources, numbers, evidence, warnings } = result();
+  serve({ "/api/job/run1": job({ stage: "done", focused_brief: brief({ is_public_brief: false, visit_purpose: "A birthday" }), focused_report: { sources, numbers, evidence, warnings, reddit: [] } }), "/api/result/ChIJcafe/reviews": page("google:a") });
   open("/brief/ChIJcafe?job=run1&tab=evidence");
   expect(await screen.findByRole("heading", { name: "Reviews per week" })).toBeTruthy();
   expect(screen.getByText("Old praise.")).toBeTruthy();
@@ -288,4 +382,25 @@ it("explains a label on hover as well as on click, with every signal the model g
   expect(document.activeElement).toBe(screen.getByRole("group", { name: "Why this label" }));
   await userEvent.keyboard("{Escape}");
   expect(screen.queryByRole("group", { name: "Why this label" })).toBeNull();
+});
+
+it("stays closed after Escape, wherever the mouse rests", async () => {
+  serve({ "/api/result/ChIJcafe": result(), "/api/result/ChIJcafe/reviews": page("google:a") });
+  open("/brief/ChIJcafe?tab=evidence");
+  const tag = await screen.findByRole("button", { name: "Genuine, detailed" });
+  await userEvent.hover(tag);
+  await userEvent.hover(await screen.findByRole("group", { name: "Why this label" }));
+  await userEvent.keyboard("{Escape}");
+  await new Promise((r) => setTimeout(r, 300));
+  expect(tag.getAttribute("aria-expanded")).toBe("false");
+});
+
+it("says that a review from the low-star sample does not count toward the rating", async () => {
+  const scores = { confidence: 0.9, weight: 0.75, genuine: 0.95, balanced: 0.4, reports_problem: 0.8, specifics: 0.7, reviewer_credible: 0.6, surge: 0.1, solicited: 0.2, ai_written: 0.05 };
+  serve({ "/api/result/ChIJcafe": result(), "/api/result/ChIJcafe/reviews": { ...page(), total: 1, results: [{ ...review("google:a"), scores, fetch_bucket: "low_star" }] } });
+  open("/brief/ChIJcafe?tab=evidence");
+  await userEvent.click(await screen.findByRole("button", { name: "Genuine, detailed" }));
+  const why = within(screen.getByRole("group", { name: "Why this label" }));
+  expect(why.getByText("Model trust weight")).toBeTruthy();
+  expect(why.getByText(/the averages and the rating leave it out/)).toBeTruthy();
 });

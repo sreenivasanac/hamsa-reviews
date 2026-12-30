@@ -3,7 +3,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ApiError, type Choice, type Estimate, type Job, type JudgeChoice, type KeyName, type Keys, type Listing, type RunOptions, type Source, type VerdictProvider, api } from "@/lib/api";
 import { JUDGES, PER_SITE, PROVIDERS, RUN_KEPT, SOURCES, WRITERS } from "@/lib/constants";
 import { count, duration, money, number, usd } from "@/lib/format";
-import { paidCheck } from "@/lib/receipts";
+import { earlierCheck } from "@/lib/receipts";
 import { useQuery } from "@/lib/useQuery";
 import { cn } from "@/lib/utils";
 import { PriceNote, PriceTotal } from "./PriceTotal";
@@ -42,8 +42,11 @@ export function RunSetupPanel({ job, onStarted }: { job: Job; onStarted: (job: J
   const [judge, setJudge] = useState<JudgeChoice>("jev");
   const [writer, setWriter] = useState<VerdictProvider>("grok");
   const [photos, setPhotos] = useState(false);
-  const paid = paidCheck(job); // an earlier Pangram check to collect: neither billed again nor in need of credit
-  const [pangram, setPangram] = useState(!!paid);
+  const earlier = earlierCheck(job);
+  const [pangram, setPangram] = useState(!!earlier);
+  const [fresh, setFresh] = useState(false); // buy a new check although an earlier one is open
+  const collects = pangram && !!earlier && !fresh;
+  const buysPangram = pangram && !collects;
   const [purpose, setPurpose] = useState("");
   const [keys, setKeys] = useState<Keys>({}); // for this run only: here, in the one POST that starts it, and nowhere else
   const [balanceFor, setBalanceFor] = useState("");
@@ -54,7 +57,7 @@ export function RunSetupPanel({ job, onStarted }: { job: Job; onStarted: (job: J
 
   const matching = job.stage === "matching";
   const sources = chosenListings(job.sources, picked);
-  const options: RunOptions = { per_site: perSite, ...judged(judge), photo_pixel_check: photos && judge !== "jev", use_pangram: pangram, verdict_provider: writer };
+  const options: RunOptions = { per_site: perSite, ...judged(judge), photo_pixel_check: photos && judge !== "jev", use_pangram: buysPangram, verdict_provider: writer };
   const base = { job: job.job_id, sources };
   const ready = !matching && sources.length > 0;
   const price = useQuery(ready ? JSON.stringify([sources, options]) : null, (signal) => api.estimate({ ...base, ...options }, signal));
@@ -65,7 +68,7 @@ export function RunSetupPanel({ job, onStarted }: { job: Job; onStarted: (job: J
     return { jev, gemini_paid: full, gemini_free: free, grok: jev, gemini: full, openai: free, claude: long, pangram: long };
   });
   const pangramPrice = line(price.data, "pangram", "checking") ?? line(menu.data?.pangram, "pangram", "checking");
-  const balance = useQuery(pangram && balanceFor && price.data ? JSON.stringify([balanceFor, pangramPrice?.usd]) : null, (signal) => api.balance(balanceFor, pangramPrice?.usd ?? 0, signal));
+  const balance = useQuery(buysPangram && balanceFor && price.data ? JSON.stringify([balanceFor, pangramPrice?.usd]) : null, (signal) => api.balance(balanceFor, pangramPrice?.usd ?? 0, signal));
 
   const pangramKey = keys.pangram?.trim() ?? "";
   useEffect(() => { // Run waits for the credit, so the check cannot wait for the visitor to leave the field
@@ -76,7 +79,6 @@ export function RunSetupPanel({ job, onStarted }: { job: Job; onStarted: (job: J
 
   const needed = [...new Set<KeyName>([options.system1_provider, writer, ...(pangram ? ["pangram" as const] : [])])];
   const missing = needed.filter((k) => !keys[k]?.trim());
-  const buysPangram = pangram && !paid;
   const short = buysPangram && balance.data && !balance.data.sufficient_for_estimate;
   const longCount = pangramPrice?.reviews;
   const setKey = (name: KeyName, value: string) => {
@@ -96,8 +98,7 @@ export function RunSetupPanel({ job, onStarted }: { job: Job; onStarted: (job: J
     setRefusal(null);
     try {
       const sent = Object.fromEntries(needed.map((k) => [k, keys[k]!.trim()]));
-      const token = paid ?? job.pangram_resume_token;
-      const started = await api.analyze({ ...base, ...options, keys: sent, ...(purpose.trim() ? { visit_purpose: purpose.trim() } : {}), ...(token ? { pangram_resume_token: token } : {}) });
+      const started = await api.analyze({ ...base, ...options, use_pangram: pangram, keys: sent, ...(purpose.trim() ? { visit_purpose: purpose.trim() } : {}), ...(collects ? { pangram_resume_token: earlier.token } : {}) });
       setKeys({});
       onStarted(started, price.data.seconds);
     } catch (problem) {
@@ -172,9 +173,16 @@ export function RunSetupPanel({ job, onStarted }: { job: Job; onStarted: (job: J
             <legend>Extra checks</legend>
             <Option type="checkbox" name="photos" checked={options.photo_pixel_check} disabled={judge === "jev"} onChange={setPhotos} title="Look inside photos"
               about={judge === "jev" ? "Needs Gemini as the judge." : "Gemini also sees the pictures, not just the text. The price beside Gemini includes them."} />
-            <Option type="checkbox" name="pangram" checked={pangram} disabled={longCount === 0 && !pangram} onChange={setPangram} title="Check long reviews for AI text"
+            <Option type="checkbox" name="pangram" checked={pangram} disabled={longCount === 0 && !pangram && !earlier} onChange={setPangram} title="Check long reviews for AI text"
               about={longCount === 0 ? "None of these reviews has the 50 words Pangram needs." : longCount ? `Pangram 4.2 reads about ${count(longCount, "review")} of 50 words or more.` : "Pangram 4.2 reads the reviews of 50 words or more."}
-              price={pangramPrice && longCount ? money(pangramPrice.usd) : undefined} />
+              price={pangramPrice && longCount && !collects ? money(pangramPrice.usd) : undefined} />
+            {pangram && earlier && (
+              <div role="radiogroup" aria-label="Which Pangram check" className="pl-9">
+                <Option type="radio" name="which-check" checked={!fresh} onChange={() => setFresh(false)} title="Collect the earlier check"
+                  about={earlier.status === "unavailable" ? "The last key could not open it: it belongs to another account, or has expired." : "It covers only the reviews sent with it."} />
+                <Option type="radio" name="which-check" checked={fresh} onChange={() => setFresh(true)} title="Buy a new check" about="Billed in full to the key you use." price={pangramPrice && longCount ? money(pangramPrice.usd) : undefined} />
+              </div>
+            )}
           </fieldset>
 
           <section className="sheet">
@@ -202,7 +210,9 @@ export function RunSetupPanel({ job, onStarted }: { job: Job; onStarted: (job: J
                   <PriceTotal price={bill} />
                 </div>
                 <PriceNote price={bill} writer={writer} />
-                {pangram && paid && <p className="sm mt-2">Your earlier Pangram check is already paid for. With the key that started it, it is not billed again.</p>}
+                {collects && <p className="sm mt-2">{earlier.status === "pending"
+                  ? `Pangram never confirmed your earlier check, so this run sends that same one again, worth ${money(earlier.usd)}. With the same key it is billed once, even if the first request arrived. Another account would be billed for it as well.`
+                  : "This run collects the Pangram check you already paid for. Use the key that started it; it is not billed again."}</p>}
               </div>
             )}
             <div className="mt-5 grid gap-3.5">
@@ -211,8 +221,8 @@ export function RunSetupPanel({ job, onStarted }: { job: Job; onStarted: (job: J
                   error={refusal?.key === k ? refusal.message : k !== "pangram" ? undefined : balance.error ? balance.error.message
                     : short ? `Your Pangram API credit is ${money(balance.data!.available_balance_usd)}, and this check needs ${money(pangramPrice?.usd ?? 0)}. Website credits do not count.` : undefined} />
               ))}
-              {pangram && balance.error && <Button onClick={balance.retry}>Check the credit again</Button>}
-              {pangram && balance.data?.sufficient_for_estimate && <p className="sm muted" role="status">Pangram API credit: {money(balance.data.available_balance_usd)}, enough for this check.</p>}
+              {balance.error && <Button onClick={balance.retry}>Check the credit again</Button>}
+              {balance.data?.sufficient_for_estimate && <p className="sm muted" role="status">Pangram API credit: {money(balance.data.available_balance_usd)}, enough for this check.</p>}
             </div>
             <p className="sm mt-3.5 flex gap-2"><Lock size={18} className="ic mt-0.5" aria-hidden /><span>Keys are held in memory for this run only. They are never saved or logged.</span></p>
             {refusal && !refusal.key && <div className="mt-3.5"><FieldError>{refusal.message}</FieldError></div>}

@@ -60,13 +60,15 @@ export interface Result {
   sources: (Listing & { reviews_read: number })[];
 }
 /** What the Evidence tab is made of, the same for a public brief and a private run. */
-export type Report = Pick<Result, "sources" | "numbers" | "evidence" | "reddit">;
+export type Report = Pick<Result, "sources" | "numbers" | "evidence" | "reddit" | "warnings">;
 
 export type Stage = "matching" | "ready" | "working" | "done" | "error";
+/** A check that was sent and can still be collected. `pending`: Pangram never confirmed it. `unavailable`: the last key could not open it. */
+export interface PangramCheck { status: "submitted" | "pending" | "unavailable"; usd: number }
 export interface Job {
   job_id: string; place_key: string; stage: Stage; label: string; done: number; total: number; error: string | null; place: Place; sources: Listing[];
   searching: Source[]; unsearched: Source[]; sample: { long_share: number } | null; warnings: string[]; result: Result | null; focused_brief: Brief | null; focused_report: Report | null;
-  pangram_resume_token: string | null; pangram_open: boolean;
+  pangram_resume_token: string | null; pangram_check: PangramCheck | null;
 }
 export interface RunOptions {
   per_site: number; system1_provider: "jev" | "gemini"; gemini_tier: "free" | "paid"; photo_pixel_check: boolean; use_pangram: boolean; verdict_provider: VerdictProvider;
@@ -76,7 +78,7 @@ export interface PriceLine { provider: KeyName; model: string; for: string; usd:
 export interface Estimate { providers: PriceLine[]; total_usd: number; max_total_usd: number; reviews: number; seconds: number; warnings: string[] }
 
 export interface Review {
-  id: string; source: Source; date: string | null; stars: number; title: string | null; text: string | null; verdict: ReviewVerdict; link: string | null;
+  id: string; source: Source; date: string | null; stars: number; title: string | null; text: string | null; verdict: ReviewVerdict; link: string | null; fetch_bucket: "recent" | "low_star" | null;
   author: { name: string | null; id: string | null; url: string | null; reviews: number | null } | null;
   photos: { photo_id?: string | null }[] | null;
   owner_reply: { text: string | null; date: string | null } | null;

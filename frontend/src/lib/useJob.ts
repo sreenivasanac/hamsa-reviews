@@ -15,7 +15,7 @@ export function applyEvent(view: JobView | null, { name, data }: Update): JobVie
   return { job: { ...view.job, ...data }, steps };
 }
 
-const EVENTS = ["snapshot", "sources_updated", "progress", "warning", "pangram_token", "done", "error"];
+const EVENTS = ["snapshot", "sources_updated", "progress", "warning", "done", "error"];
 
 /** Follows a run. `lostFor` counts down to the next attempt while the connection is gone. */
 export function useJob(id: string) {

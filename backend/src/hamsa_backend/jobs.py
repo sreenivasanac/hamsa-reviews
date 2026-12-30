@@ -53,11 +53,6 @@ class Live:
         self.row.update(done=done, total=total)
         self.publish("progress", {k: self.row[k] for k in ("stage", "label", "done", "total")})
 
-    def new_pangram_token(self, token: str) -> None:
-        """Told at once: a visitor who only had the old token could not collect the check that is about to be paid."""
-        self.pangram_resume_token = token
-        self.publish("pangram_token", {"pangram_resume_token": token})
-
     def warn(self, message: str) -> None:
         if message not in self.row["warnings"]:
             self.row["warnings"].append(message)
@@ -119,7 +114,7 @@ class JobManager:
             "focused_brief": live.focused_brief,
             "focused_report": live.focused_report,
             "pangram_resume_token": live.pangram_resume_token,
-            "pangram_open": open_check(self.store, live.pangram_resume_token),
+            "pangram_check": open_check(self.store, live.pangram_resume_token),
         }
 
     def _update(self, live: Live, event: str, **changes: Any) -> None:
@@ -314,7 +309,7 @@ class JobManager:
         found: Json = {}
         if pangram:
             self._step(live, "Checking long reviews with Pangram")
-            check = PangramCheck(self.store, pangram, live.pangram_resume_token, self.settings.pangram_poll_seconds, on_new_token=live.new_pangram_token)
+            check = PangramCheck(self.store, pangram, live.pangram_resume_token, self.settings.pangram_poll_seconds)
             found, notes = await check.run(reviews, pangram_budget, row["job_id"], key, live.progress)
             for note in notes:
                 live.warn(note)
@@ -331,6 +326,7 @@ class JobManager:
         self._step(live, "Reading Reddit")
         reddit = await self._reddit(live, place, judge)
 
+        coverage = list(row["warnings"])  # what the brief was written without: true for every reader, unlike notes on the writer's bill
         self._step(live, "Writing the brief")
         now = datetime.now(UTC)
         numbers, evidence = build_evidence(reviews, listings, summary, now)
@@ -348,13 +344,13 @@ class JobManager:
             if not options.visit_purpose:
                 live.warn("This brief is incomplete, so it was not published. Run again for a complete one.")
             live.focused_brief = brief.model_dump()
-            live.focused_report = {"sources": sources, "numbers": numbers, "evidence": evidence, "reddit": reddit}
+            live.focused_report = {"sources": sources, "numbers": numbers, "evidence": evidence, "reddit": reddit, "warnings": coverage}
             self.store.save_focused_run(row["job_id"], key, reviews, {"place": place, "sources": sources, "reddit": reddit})
         else:
             listed = numbers["listed_rating"]
             numbers["inflation_gap"] = round(listed - brief.calibrated_rating, 2) if listed else None
             result = {"place": place, "sources": sources, "brief": brief.model_dump(), "numbers": numbers, "evidence": evidence, "reddit": reddit,
-                      "warnings": row["warnings"], "generated_at": now.isoformat(timespec="seconds")}
+                      "warnings": coverage, "generated_at": now.isoformat(timespec="seconds")}
             self.store.save_run(key, reviews, result)
         self._update(live, "done", stage="done", label="Done")
 

@@ -13,6 +13,7 @@ export function factsAbout(r: Review): string[] {
   const f = r.forensics ?? {};
   const week = f.week_review_count ?? 0, usual = f.typical_week_count ?? null, close = f.reviews_within_10min ?? 0;
   return [
+    r.fetch_bucket === "low_star" && "Read to look for problems, so the averages and the rating leave it out",
     r.author?.reviews === 1 && "Only review on this account",
     usual !== null && week > usual && `${count(week, "review")} arrived that week; ${number(usual)} is usual`,
     close > 0 && `${count(close, "other review")} came within 10 minutes`,
@@ -28,7 +29,7 @@ function Why({ review: r, id, pinned, onClose, onHover }: { review: Review; id: 
   const s = r.scores;
   const seen = s && ([
     ["A real visit", s.genuine], ["Specific details", s.specifics], ["Good and bad points", s.balanced], ["Reports a problem", s.reports_problem], ["Credible account", s.reviewer_credible],
-    ["Asked for", s.solicited], ["Written by AI", s.ai_written], ["Part of a surge", s.surge], ["Photos of a visit", s.photo_matches_visit], ["Counts toward rating", s.weight],
+    ["Asked for", s.solicited], ["Written by AI", s.ai_written], ["Part of a surge", s.surge], ["Photos of a visit", s.photo_matches_visit], ["Model trust weight", s.weight],
   ] as const).filter((x): x is [typeof x[0], number] => x[1] != null);
   const facts = factsAbout(r);
   return (
@@ -64,12 +65,13 @@ export function ReviewCard({ review: r, job, onReviewer }: { review: Review; job
     if (e.pointerType !== "mouse") return;
     clearTimeout(timer.current);
     const enters = e.type === "pointerenter";
+    if (enters && why) return; // open already
     timer.current = setTimeout(() => setWhy((now) => (enters ? now ?? "hover" : now === "hover" ? null : now)), HOVER_MS[enters ? "pointerenter" : "pointerleave"]);
   };
   useEffect(() => () => clearTimeout(timer.current), []);
   useEffect(() => { // the mouse leaves focus where it was, so Escape is heard on the whole page
     if (why !== "hover") return;
-    const escape = (e: KeyboardEvent) => { if (e.key === "Escape") setWhy(null); };
+    const escape = (e: KeyboardEvent) => { if (e.key !== "Escape") return; clearTimeout(timer.current); setWhy(null); };
     document.addEventListener("keydown", escape);
     return () => document.removeEventListener("keydown", escape);
   }, [why]);

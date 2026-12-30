@@ -58,12 +58,17 @@ class Sample(Request):
 
 
 class EstimateRequest(RunOptions):
-    """The price of a run, or with `place_key` of asking a stored brief again for one purpose (`job`: a private run's own evidence)."""
+    """The price of a run, or with `place_key` of asking a stored brief again for one purpose (`job`: a private run's own evidence).
+
+    The two never mix: with `place_key`, the fields only a run has are refused."""
 
     job: str | None = Field(None, max_length=32)
     place_key: str | None = Field(None, max_length=250)
     sources: list[SourceChoice] = Field(default_factory=list, max_length=4)
     sample: Sample | None = Field(None, description="Only for a price without a job; a job uses what the server read itself")
+
+
+RUN_ONLY = frozenset({"sources", "sample", "per_site", "system1_provider", "photo_pixel_check", "use_pangram"})  # what a refocus has no use for
 
 
 class Keys(Request):
@@ -87,6 +92,7 @@ class AnalyzeRequest(RunOptions):
     keys: Keys
     visit_purpose: Purpose | None = None
     pangram_resume_token: str | None = Field(None, max_length=100)
+    place_key: None = Field(None, description="Refused: a stored brief is asked again through /api/result/{key}/refocus")
 
 
 class RefocusRequest(Request):

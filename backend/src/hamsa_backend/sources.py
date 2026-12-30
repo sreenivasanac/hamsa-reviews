@@ -22,7 +22,7 @@ import httpx
 from . import config as c
 from .db import Store
 from .errors import DailyCapExceeded, EmptyListing, SourceFetchError
-from .forensics import analyse, plain_name
+from .forensics import analyse, plain_name, recent_only
 from .net import HttpFailure, request_json
 
 Json = dict[str, Any]
@@ -177,10 +177,10 @@ def _usable(page: Page, known: set[str], first: bool) -> list[Json]:
     return rows
 
 
-async def _collect(get_page: Callable[[Any, int, int], Awaitable[Page]], target_for: Callable[[int | None, bool], int],
+async def _collect(get_page: Callable[[Any, int, int], Awaitable[Page]], target_for: Callable[[int | None], int],
                    progress: Progress = lambda d, t: None, low_only: bool = False) -> Listing:
-    """Read pages until the target. `get_page(cursor, rows so far, rows still wanted)`; `target_for(listing total, more pages follow)`."""
-    out, cursor, target = Listing([], {}), None, target_for(None, False)
+    """Read pages until the target. `get_page(cursor, rows so far, rows still wanted)`; `target_for(listing total)`."""
+    out, cursor, target = Listing([], {}), None, target_for(None)
     known: set[str] = set()
     while True:
         try:
@@ -193,17 +193,22 @@ async def _collect(get_page: Callable[[Any, int, int], Awaitable[Page]], target_
             break
         if cursor is None:
             out.total, out.info = page.total, page.info
-            target = target_for(out.total, page.cursor is not None)
+            target = target_for(out.total)
         out.rows += fresh
         known |= {r["id"] for r in fresh}
         progress(min(len(known), target), min(out.total or target, target))
         if low_only and any(r["stars"] > c.LOW_STAR_MAX for r in fresh):
             break  # past the low-rated end of the listing
         if not fresh or page.cursor is None:
-            # The end of the listing, or a page that failed quietly? Only the site's own count, or without one its
-            # promise of another page, can tell.
-            broken_promise = out.total is None and not fresh and isinstance(cursor, str)
-            out.exhausted = not broken_promise and len(known) >= c.EARLY_END_SHARE * (out.total or 0)
+            # The end of the listing, or a page that failed quietly? A last page with reviews on it is an end, unless far
+            # too few came. A page without new ones is an end only when the site's count is reached, or, where sites
+            # page by offset and give no count, when it is empty: a token promised reviews, and a repeat is a fault.
+            if fresh:
+                out.exhausted = len(known) >= c.EARLY_END_SHARE * (out.total or 0)
+            elif out.total is not None:
+                out.exhausted = len(known) >= out.total
+            else:
+                out.exhausted = not page.rows and not isinstance(cursor, str)
             out.partial = not out.exhausted and len(known) < target
             break
         if len(known) >= target:
@@ -215,22 +220,32 @@ async def _collect(get_page: Callable[[Any, int, int], Awaitable[Page]], target_
     return out
 
 
-def _recent_target(source: str, cap: int, total: int | None, more: bool) -> int:
-    """How many of the newest reviews to read: all that fit the cap, or 80% of it when a low-star slice needs the rest."""
-    longer = more if total is None else total > min(cap, c.BLEND_THRESHOLD_REVIEWS)
+def _recent_window(source: str, cap: int, size: int) -> int:
+    """How many of a listing's newest reviews belong in a run: all that fit the cap, or 80% of it when a low-star slice needs the rest."""
+    longer = size > min(cap, c.BLEND_THRESHOLD_REVIEWS)
     return round(cap * c.RECENCY_SHARE) if source in c.LOW_STAR_SOURCES and longer else cap
+
+
+def _recent_target(source: str, cap: int, total: int | None) -> int:
+    """How many of the newest reviews to read. When the site gives no total, one more than the cap tells whether the listing fits."""
+    if total is None:
+        return cap + (source in c.LOW_STAR_SOURCES)
+    return _recent_window(source, cap, total)
 
 
 def _low_star_quota(cap: int) -> int:
     return math.floor(cap * c.LOW_STAR_SHARE)
 
 
-def _blend(source: str, got: Listing, lowest: list[Json], cap: int) -> list[Json]:
+def _newest(source: str, got: Listing, cap: int) -> list[Json]:
+    """The newest-first part of a run. It depends on the listing and the cap only, not on how much more was read of it."""
+    return got.rows[:_recent_window(source, cap, len(got.rows) if got.total is None else got.total)]
+
+
+def _blend(rows: list[Json], lowest: list[Json], cap: int) -> list[Json]:
     """The newest reviews, then the lowest-rated ones that are not among them; never more than the cap."""
-    total = len(got.rows) if got.exhausted and got.total is None else got.total
-    rows = got.rows[:_recent_target(source, cap, total, more=True)]
     have = {r["id"] for r in rows}  # a review in both keeps its place in the newest-first sample
-    low = [{**r, "fetch_bucket": "low_star"} for r in lowest[:_low_star_quota(cap)] if r["id"] not in have]
+    low = [{**r, "fetch_bucket": "low_star"} for r in lowest if r["id"] not in have]
     return rows + low[:cap - len(rows)]
 
 
@@ -319,18 +334,12 @@ class Reader:
     async def read(self, entry: Json, cap: int, progress: Progress = lambda d, t: None) -> Json:
         """Reviews of one listing: newest first, plus the lowest-rated ones when the listing is longer than the cap.
 
-        Returns {info, reviews, warnings, blend_applied, complete, exhausted}. Only complete reads are cached, as the two
-        lists the site gave, so that a later run with a smaller cap gets the same blend as if it had read the site itself.
+        Returns {info, reviews, warnings, blend_applied, complete, exhausted}. The two lists are cached apart, as the site
+        gave them and only when complete, so that a run gets the same blend whatever was read before it.
         """
         source, ident, label = entry["source"], entry["id"], c.SOURCES[entry["source"]]
         cap = min(cap, c.SOURCE_MAX_REVIEWS.get(source, cap))
         key = f"reviews:{source}:{ident}"
-        hit = self.store.cache_get(key)
-        if hit and (hit["exhausted"] or hit["cap"] >= cap):
-            rows = _blend(source, Listing(hit["newest"], hit["info"], hit["total"], hit["exhausted"]), hit["lowest"], cap)
-            progress(len(rows), len(rows))
-            return self._reading(hit["info"], rows, [], True, hit["exhausted"])
-
         warnings: list[str] = []
         recent_page, low_page = {
             "google": lambda: (self._google(ident, c.GOOGLE_SORT_RECENT), self._google(ident, c.GOOGLE_SORT_LOW)),
@@ -339,40 +348,52 @@ class Reader:
             "trustpilot": lambda: (self._trustpilot(ident), None),
         }[source]()
 
-        try:
-            if entry.get("no_encoded_id"):
-                raise SourceFetchError("no encoded Yelp id")
-            got = await _collect(recent_page, lambda total, more: _recent_target(source, cap, total, more), progress)
-        except SourceFetchError:
-            if source != "yelp" or not entry.get("alias"):
-                raise
-            got = await self._yelp_fallback(entry["alias"])
-            low_page = None
-            warnings.append(f"Yelp's full list did not load; showing its {len(got.rows)} newest reviews only.")
+        hit = self.store.cache_get(key)
+        if hit and (hit["exhausted"] or hit["cap"] >= cap):
+            got = Listing(hit["newest"], hit["info"], hit["total"], hit["exhausted"])
         else:
-            if got.partial:
-                warnings.append(f"{label} stopped answering partway; {len(got.rows)} of its reviews were read.")
+            try:
+                if entry.get("no_encoded_id"):
+                    raise SourceFetchError("no encoded Yelp id")
+                got = await _collect(recent_page, lambda total: _recent_target(source, cap, total), progress)
+            except SourceFetchError:
+                if source != "yelp" or not entry.get("alias"):
+                    raise
+                got = await self._yelp_fallback(entry["alias"])
+                low_page = None
+                warnings.append(f"Yelp's full list did not load; showing its {len(got.rows)} newest reviews only.")
+            else:
+                if got.partial:
+                    warnings.append(f"{label} stopped answering partway; {len(got.rows)} of its reviews were read.")
+                else:
+                    self.store.cache_put(key, {"info": got.info, "newest": got.rows, "total": got.total, "cap": cap, "exhausted": got.exhausted})
 
-        low_ok = True
-        if got.exhausted:  # everything is here, so the site's lowest-first order can be told from the reviews themselves
-            lowest = sorted((r for r in got.rows if r["stars"] <= c.LOW_STAR_MAX), key=lambda r: r["stars"]) if low_page else []
-        else:
-            lowest = []
-            if low_page:
-                try:
-                    low = await _collect(low_page, lambda *_: _low_star_quota(cap), low_only=True)
-                    lowest, low_ok = [r for r in low.rows if r["stars"] <= c.LOW_STAR_MAX], bool(low.rows) and not low.partial
-                except (SourceFetchError, DailyCapExceeded):
-                    low_ok = False
-        rows = _blend(source, got, lowest, cap)
+        newest, lowest, low_ok = _newest(source, got, cap), [], True
+        if low_page and not (got.exhausted and len(newest) == len(got.rows)):  # there are reviews outside the newest ones
+            lowest, low_ok = await self._lowest(f"lowest:{source}:{ident}", low_page, _low_star_quota(cap))
+        rows = _blend(newest, lowest, cap)
         if not low_ok:
-            kept = sum(r["fetch_bucket"] == "low_star" for r in rows)
+            kept = len(rows) - len(newest)
             warnings.append(f"{label} stopped answering partway through its lowest-rated reviews; {kept} more of them were read." if kept
                             else f"{label} low-star blend unavailable; showing newest reviews only.")
-        complete = low_ok and not got.partial
-        if complete:
-            self.store.cache_put(key, {"info": got.info, "newest": got.rows, "lowest": lowest, "total": got.total, "cap": cap, "exhausted": got.exhausted})
-        return self._reading(got.info, rows, warnings, complete, got.exhausted)
+        progress(len(rows), len(rows))
+        return self._reading(got.info, rows, warnings, low_ok and not got.partial, got.exhausted)
+
+    async def _lowest(self, key: str, low_page: Callable, quota: int) -> tuple[list[Json], bool]:
+        """(the first `quota` reviews in the site's own lowest-first order that have few stars, whether all of them were read)."""
+        hit = self.store.cache_get(key)
+        if hit and hit["quota"] >= quota:
+            rows = hit["rows"][:quota]
+        else:
+            try:
+                low = await _collect(low_page, lambda _: quota, low_only=True)
+            except (SourceFetchError, DailyCapExceeded):
+                return [], False
+            rows = low.rows[:quota]
+            if low.partial or not rows:
+                return [r for r in rows if r["stars"] <= c.LOW_STAR_MAX], False
+            self.store.cache_put(key, {"rows": rows, "quota": quota})
+        return [r for r in rows if r["stars"] <= c.LOW_STAR_MAX], True
 
     @staticmethod
     def _reading(info: Json, rows: list[Json], warnings: list[str], complete: bool, exhausted: bool) -> Json:
@@ -423,11 +444,7 @@ class Reader:
 
     # --- the same business on other sites ---------------------------------------
     async def find_yelp(self, name: str, location: str, phone: str = "") -> list[Json]:
-        r: Json = {}
-        for _ in range(2):  # Yelp search sometimes answers with an empty page for a business it has, so it is asked once more
-            r = await self.up.treg("yelp_search", timeout=40, find_desc=name[:500], find_loc=(location or name)[:500])
-            if r.get("organic_results"):
-                break
+        r = await self.up.treg("yelp_search", timeout=40, find_desc=name[:500], find_loc=(location or name)[:500])
         out = []
         for x in _results(r, "organic_results")[:c.CANDIDATE_LIMIT]:
             same = bool(phone) and digits(x.get("phone")) == phone
@@ -457,15 +474,21 @@ class Reader:
         return [{**entry, "selected": True, "why": "Same website as the Google listing"}] if entry and entry["reviews"] else []
 
     async def trustpilot_listing(self, *domains: str) -> Json | None:
-        """The company's Trustpilot listing under the first of `domains` that has one: it is filed with or without `www.`."""
+        """The company's Trustpilot listing under the first of `domains` that has reviews: it is filed with or without `www.`.
+        An empty listing is returned only when no spelling has any."""
+        empty = None
         for domain in domains:
             entry = candidate("trustpilot", domain, domain, f"Company-wide reviews for {domain.removeprefix('www.')}", {"link": f"https://www.trustpilot.com/review/{domain}"})
             try:
-                info = (await self.probe(entry))["info"]
+                found = await self.probe(entry)
             except EmptyListing:
                 continue
-            return {**entry, "name": info.get("name") or domain, "rating": info.get("rating"), "reviews": info.get("reviews")}
-        return None
+            info = found["info"]
+            entry.update(name=info.get("name") or domain, rating=info.get("rating"), reviews=info.get("reviews"))
+            if found["reviews"]:
+                return entry
+            empty = empty or entry
+        return empty
 
     def searchers(self, place: Json, known: set[str]) -> dict[str, Callable[[], Awaitable[list[Json]]]]:
         """One search per site worth reading for this kind of business, minus the sites already `known`."""
@@ -546,19 +569,24 @@ def extra_sites(category: str | None) -> set[str]:
 
 def pick_reviewers(place: Json, reviews: list[Json], listings: Json) -> list[str]:
     """Google accounts whose history is worth a lookup, by plain timing, star and length facts. It decides nothing
-    about a review; it only spends a limited number of lookups where they tell the model most."""
+    about a review; it only spends a limited number of lookups where they tell the model most. Authors of the newest
+    reviews come first: the targeted low-star ones get what is left, so they never change the business-level picture."""
     facts, _ = analyse(place, reviews, {}, listings)
-    clustered, short, detailed = [], [], []
-    for r in reviews:
-        cid, count, f = str(r["author"].get("id") or ""), r["author"].get("reviews"), facts[r["id"]]
-        if r["source"] != "google" or not CONTRIBUTOR_ID.fullmatch(cid) or (count is not None and count < 2):
-            continue
-        if f["reviews_within_10min"] or ((f["week_burst_ratio"] or 0) >= 2 and f["week_review_count"] >= 3):
-            clustered.append(cid)
-        elif (r["stars"] == 5 and f["word_count"] <= 15) or r["stars"] == 1:
-            short.append(cid)
-        elif f["word_count"] >= 30:
-            detailed.append(cid)
-    half, quarter = c.HISTORY_PER_PLACE // 2, c.HISTORY_PER_PLACE // 4
-    order = clustered[:half] + short[:quarter] + detailed[:quarter] + clustered[half:] + short[quarter:] + detailed[quarter:]
+
+    def ranked(rows: list[Json]) -> list[str]:
+        clustered, short, detailed = [], [], []
+        for r in rows:
+            cid, count, f = str(r["author"].get("id") or ""), r["author"].get("reviews"), facts[r["id"]]
+            if r["source"] != "google" or not CONTRIBUTOR_ID.fullmatch(cid) or (count is not None and count < 2):
+                continue
+            if f["reviews_within_10min"] or ((f["week_burst_ratio"] or 0) >= 2 and f["week_review_count"] >= 3):
+                clustered.append(cid)
+            elif (r["stars"] == 5 and f["word_count"] <= 15) or r["stars"] == 1:
+                short.append(cid)
+            elif f["word_count"] >= 30:
+                detailed.append(cid)
+        half, quarter = c.HISTORY_PER_PLACE // 2, c.HISTORY_PER_PLACE // 4
+        return clustered[:half] + short[:quarter] + detailed[:quarter] + clustered[half:] + short[quarter:] + detailed[quarter:]
+
+    order = ranked(recent_only(reviews)) + ranked([r for r in reviews if r["fetch_bucket"] != "recent"])
     return list(dict.fromkeys(order))[:c.HISTORY_PER_PLACE]

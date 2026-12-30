@@ -102,3 +102,14 @@ async def test_refocusing_a_stored_brief_has_its_own_price(api, world):
     assert got["total_usd"] == pytest.approx(((8000 + genuine * 175) * 3 + 7000 * 15) / 1e6, abs=1e-4)
     assert got["paid_by_server_usd"] == 0 and len(world.requests) == before
     assert (await api.post("/api/estimate", {"place_key": "nowhere"})).status_code == 404
+
+
+async def test_one_quote_never_prices_a_run_as_a_refocus(api):
+    await api.run(await api.ready(pick={"id": HOTEL}))
+    job = await api.ready(pick={"id": HOTEL})
+    run = {"sources": [{"source": "google", "id": HOTEL}], "per_site": 100, "use_pangram": True}
+    r = await api.post("/api/estimate", {"job": job["job_id"], "place_key": HOTEL, **run})
+    assert r.status_code == 400 and "use_pangram" in r.json()["error"]
+    assert (await api.post("/api/estimate", {"job": job["job_id"], "place_key": HOTEL})).status_code == 404  # not a finished run
+    refused = await api.start(job, place_key=HOTEL)
+    assert refused.status_code == 422 and refused.json()["fields"] == ["place_key"]

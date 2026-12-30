@@ -135,3 +135,20 @@ def test_a_targeted_reviewers_history_changes_only_their_own_facts():
 def test_a_ten_minute_count_is_unknown_outside_the_sampled_period():
     facts, _ = analyse(PLACE, [review(1, days_ago=3), review(3, stars=1, days_ago=900, bucket="low_star")], {}, {})
     assert facts["google:3"]["reviews_within_10min"] is None and facts["google:1"]["reviews_within_10min"] == 0
+
+
+async def test_targeted_reviewers_never_take_a_lookup_from_recent_ones(reader, world):
+    place = {"name": "Hotel Valencia"}
+    recent = [review(n, stars=4, days_ago=n, text="word " * 35) for n in range(40)]
+    probe = [review(100 + n, stars=1, days_ago=900 + n, bucket="low_star") for n in range(20)]
+
+    async def facts_of(rows):
+        histories, missed = await reader.histories(place, rows, {}, lambda d, t: None)
+        assert missed == 0
+        facts, summary = analyse(place, rows, histories, {})
+        return {r["id"]: facts[r["id"]] for r in rows if r["fetch_bucket"] == "recent"}, summary, histories
+
+    alone, mixed = await facts_of(recent), await facts_of(recent + probe)
+    assert mixed == alone and alone[1]["histories_loaded"] == 40
+    _, _, spare = await facts_of(recent[:30] + probe)
+    assert len(spare) == 40  # what the recent reviewers leave goes to the targeted ones

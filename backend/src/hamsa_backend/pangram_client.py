@@ -82,8 +82,9 @@ def resume_token(store: Store, supplied: str | None) -> str:
 
 
 class PangramCheck:
-    def __init__(self, store: Store, client: Any, token: str, poll_seconds: float, timeout: float = c.PANGRAM_TIMEOUT_SECONDS) -> None:
-        self.store, self.client, self.poll_seconds, self.timeout = store, client, poll_seconds, timeout
+    def __init__(self, store: Store, client: Any, token: str, poll_seconds: float, timeout: float = c.PANGRAM_TIMEOUT_SECONDS,
+                 on_new_token: Callable[[str], None] = lambda token: None) -> None:
+        self.store, self.client, self.poll_seconds, self.timeout, self.on_new_token = store, client, poll_seconds, timeout, on_new_token
         self.token_hash = _receipt_hash(token)
 
     async def run(self, reviews: list[dict[str, Any]], budget_usd: float, job_id: str, place_key: str,
@@ -108,7 +109,7 @@ class PangramCheck:
             if skipped:
                 warnings.append(f"Pangram stopped at the price you were shown; {skipped} long reviews were not checked.")
             if items:
-                warnings += await self._submit(items, units, job_id, place_key, progress, replaces=receipt["bulk_id"] if receipt else "")
+                warnings += await self._submit(items, units, job_id, place_key, progress, new_token=receipt is not None)
         found = self.store.pangram_cached(list(hashes.values()), c.PANGRAM_MODEL)
         if resumed and (missing := len(set(hashes.values()) - found.keys())) and not warnings:
             warnings.append(f"Pangram's earlier check was reused; {missing} long reviews were not part of it.")
@@ -131,14 +132,18 @@ class PangramCheck:
         return items, units, skipped
 
     async def _submit(self, items: list[dict[str, str]], units: int, job_id: str, place_key: str, progress: Callable[[int, int], None],
-                      replaces: str = "") -> list[str]:
+                      new_token: bool = False) -> list[str]:
         price = Decimal(units) * Decimal(str(c.PANGRAM_USD_PER_UNIT))
         available = await balance(self.client)
         if available < price:
             raise UserError(f"Your Pangram API credit is ${available:.2f}, and checking these reviews needs ${price:.2f}. "
                             "Add API credit (website credits do not count) or run without Pangram.")
+        if new_token:  # the token's receipt stays: the account that paid for that check can still collect it
+            token = secrets.token_urlsafe(32)
+            self.token_hash = _receipt_hash(token)
+            self.on_new_token(token)
         batch = content_hash("\n".join(sorted(i["id"] for i in items)))
-        key = hashlib.sha256(f"{batch}:{self.token_hash}:{replaces}".encode()).hexdigest()[:32]
+        key = hashlib.sha256(f"{batch}:{self.token_hash}".encode()).hexdigest()[:32]
         sent = await _call(self.client.submit_bulk, items=items, model=c.PANGRAM_MODEL, idempotency_key=key)
         if not isinstance(sent, dict) or not sent.get("bulk_id"):
             raise ProviderError(provider_message("pangram", None))

@@ -6,6 +6,7 @@ nothing real is dropped, and recency badges come from the supporting reviews' ow
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -95,8 +96,9 @@ def build_prompt(place: Json, numbers: Json, evidence: Json, reviews: list[Json]
     return prompt, by_alias, photos
 
 
-async def ask(client: httpx.AsyncClient, provider: str, model: str, key: str, prompt: str, retry_base: float) -> str:
-    """The text one provider answers with."""
+async def ask(client: httpx.AsyncClient, provider: str, model: str, key: str, prompt: str, retry_base: float,
+              tries: int = 1, before_try: Callable[[], None] | None = None) -> str:
+    """The text one provider answers with. Every one of the `tries` may be billed, so `before_try` counts them."""
     base = c.VERDICT_BASES[provider]
     if provider == "claude":
         url, headers = f"{base}/messages", {"x-api-key": key, "anthropic-version": c.ANTHROPIC_VERSION}
@@ -109,7 +111,7 @@ async def ask(client: httpx.AsyncClient, provider: str, model: str, key: str, pr
         url, headers = f"{base}/chat/completions", {"Authorization": f"Bearer {key}"}
         body = {"model": model, "messages": [{"role": "user", "content": prompt}], "response_format": {"type": "json_object"}}
     try:
-        r = await request_json(client, "POST", url, headers=headers, json=body, tries=2, base=retry_base, timeout=c.VERDICT_TIMEOUT_SECONDS)
+        r = await request_json(client, "POST", url, headers=headers, json=body, tries=tries, before_try=before_try, base=retry_base, timeout=c.VERDICT_TIMEOUT_SECONDS)
     except HttpFailure as e:
         raise ProviderError(provider_message(provider, e.status)) from None
     if provider == "claude":
@@ -122,18 +124,27 @@ async def ask(client: httpx.AsyncClient, provider: str, model: str, key: str, pr
 async def synthesize(client: httpx.AsyncClient, provider: str, model: str, key: str, *, place: Json, numbers: Json, evidence: Json,
                      reviews: list[Json], reddit: list[Json], purpose: str | None = None, retry_base: float = 1.0,
                      now: datetime | None = None) -> tuple[DecisionBrief, list[str]]:
-    """(brief, warnings). An unusable answer, or one without enough grounded questions, is asked for once more (the price
-    shown before the run includes that), and the visitor is told. A usable first answer is never thrown away."""
+    """(brief, warnings). An answer that is lost, unusable or without enough grounded questions is asked for once more, and
+    the visitor is told. All causes share one budget of requests, the one in the price shown before the run. A usable first
+    answer is never thrown away; one still short of questions is returned with `is_public_brief` false."""
     if not any(map(is_genuine, reviews)):
         raise UserError("None of the reviews read could be confirmed as genuine, so there is nothing to base a brief on.", 422)
     prompt, by_alias, photos = build_prompt(place, numbers, evidence, reviews, reddit, purpose)
     label, urls = c.PROVIDER_LABELS[provider], {p["url"] for p in reddit if p.get("url")}
     warnings: list[str] = []
     best: Json | None = None
-    correction = ""
-    for attempt in range(c.VERDICT_ATTEMPTS):
+    correction, problem, sent = "", "", 0
+
+    def count() -> None:
+        nonlocal sent
+        sent += 1
+        if sent == 2:
+            warnings.append(f"{label}'s first answer {problem or 'did not arrive'}, so it was asked twice; the brief may have cost about double the estimate.")
+
+    while sent < c.VERDICT_ATTEMPTS:
         try:
-            draft = BriefDraft.model_validate(extract_json_object(await ask(client, provider, model, key, prompt + correction, retry_base)))
+            draft = BriefDraft.model_validate(extract_json_object(await ask(
+                client, provider, model, key, prompt + correction, retry_base, tries=c.VERDICT_ATTEMPTS - sent, before_try=count)))
         except (ProviderError, ValueError, KeyError, IndexError, TypeError, AttributeError) as e:  # ValidationError is a ValueError
             if best:
                 break
@@ -147,14 +158,14 @@ async def synthesize(client: httpx.AsyncClient, provider: str, model: str, key: 
             if len(best["questions_to_ask"]) >= c.MIN_QUESTIONS or draft.verdict_tier == "not_enough_evidence":
                 break
             correction, problem = MORE_QUESTIONS.format(least=c.MIN_QUESTIONS, most=c.MAX_QUESTIONS), "had too few questions backed by reviews"
-        if attempt == 0:
-            warnings.append(f"{label}'s first answer {problem}, so it was asked twice; the brief cost about double the estimate.")
     if best is None:
         raise ProviderError(f"{label} did not return a usable brief. Try again or choose another model.")
-    if (n := len(best["questions_to_ask"])) < c.MIN_QUESTIONS:
+    n = len(best["questions_to_ask"])
+    if n < c.MIN_QUESTIONS:
         warnings.append(f"{label} gave {n or 'no'} question{'' if n == 1 else 's'} to ask that genuine reviews back up; a brief normally has {c.MIN_QUESTIONS} to {c.MAX_QUESTIONS}.")
+    complete = n >= c.MIN_QUESTIONS or best["verdict_tier"] == "not_enough_evidence"
     return DecisionBrief(**best, listed_rating=numbers["listed_rating"], noise_removed_note=noise_note(best["calibrated_rating"], numbers),
-                         visit_purpose=purpose, is_public_brief=purpose is None, verdict_provider=provider, verdict_model=model), warnings
+                         visit_purpose=purpose, is_public_brief=purpose is None and complete, verdict_provider=provider, verdict_model=model), warnings
 
 
 def noise_note(calibrated: float, numbers: Json) -> str:

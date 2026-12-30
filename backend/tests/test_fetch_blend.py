@@ -133,7 +133,7 @@ async def test_a_low_star_read_cut_short_says_how_much_was_kept(reader, world, h
     recent, low = buckets(got)
     assert (recent, low) == (600, 40)
     assert len(got["warnings"]) == 1 and "40 more of them" in got["warnings"][0] and "newest reviews only" not in got["warnings"][0]
-    assert not got["complete"] and reader.store.cache_get(f"reviews:google:{HOTEL}") is None
+    assert not got["complete"] and reader.store.cache_get(f"lowest:google:{HOTEL}") is None
 
 
 async def test_the_cap_holds_when_the_site_does_not_say_how_many_reviews_there_are(reader, world):
@@ -156,3 +156,61 @@ async def test_a_site_that_repeats_a_page_does_not_loop(reader, world):
     change_google_pages(world, lambda p, r: first)
     got = await reader.read(GOOGLE, 200)
     assert not got["complete"] and len([p for p in world.used(REVIEWS) if p["sort_by"] == "newestFirst"]) == 2
+
+
+def without_total(world, site):
+    name, block, field = {"google": ("t_litescrape_google_maps_reviews", "place_info", "reviews"),
+                          "yelp": ("t_litescrape_yelp_business_reviews", "search_information", "total_results")}[site]
+    page = getattr(world, name)
+
+    def change(p):
+        r = page(p)
+        return {**r, block: {k: v for k, v in r[block].items() if k != field}}
+
+    setattr(world, name, change)
+
+
+async def test_an_empty_continuation_is_not_the_end_even_close_to_the_total(reader, world):
+    change_google_pages(world, lambda p, r: {**r, "reviews": [], "pagination": {}} if p.get("next_page_token") == "360" else r)
+    got = await reader.read(GOOGLE, 500)
+    assert buckets(got)[0] == 360 and not got["complete"] and not got["exhausted"] and "partway; 360" in got["warnings"][0]
+    world.calls.clear()
+    await reader.read(GOOGLE, 500)
+    assert len(world.used(REVIEWS)) > 1  # asked for again, not served from the cache
+
+
+@pytest.mark.parametrize("second,ends", [("invalid", False), ("repeated", False), ("empty", True)])
+async def test_an_offset_page_without_a_total_ends_the_listing_only_when_it_is_empty(reader, world, second, ends):
+    without_total(world, "yelp")
+    page = world.t_litescrape_yelp_business_reviews
+    first = page({"num": "49"})["reviews"]
+    rows = {"invalid": [{"id": "invalid"}], "repeated": first, "empty": []}[second]
+    world.t_litescrape_yelp_business_reviews = lambda p: {**page(p), "reviews": rows} if int(p.get("start", 0)) and p["sortby"] == "date_desc" else page(p)
+    got = await reader.read(YELP, 500)
+    assert (buckets(got)[0], got["complete"], got["exhausted"], got["warnings"] == []) == (49, ends, ends, ends)
+
+
+@pytest.mark.parametrize("entry,site,total,caps", [
+    (GOOGLE, "google", 190, (200, 500)), (GOOGLE, "google", 1200, (100, 500)), (GOOGLE, "google", 400, (500, 1500)), (GOOGLE, "google", 450, (500, 1500)),
+    (GOOGLE, "google", 200, (200, 500)), (YELP, "yelp", 90, (100, 200)), (YELP, "yelp", 90, (50, 200))])
+@pytest.mark.parametrize("total_known", [True, False])
+@pytest.mark.parametrize("ties", ["newest first", "oldest first"])
+async def test_what_was_read_before_never_changes_the_blend(reader, world, entry, site, total, caps, total_known, ties):
+    world.google_total = total
+    if not total_known:
+        without_total(world, site)
+    if ties == "oldest first":
+        order = world._stars
+        world._stars = lambda n, low_first: sorted(order(n, False), key=lambda x: (x[1], -x[0])) if low_first else order(n, False)
+    cap, larger = caps
+    cold = await reader.read(entry, cap)
+    longer = await reader.read(entry, larger)
+    calls = len(world.calls)
+    assert labelled(await reader.read(entry, cap)) == labelled(cold)
+    assert labelled(await reader.read(entry, larger)) == labelled(longer) and len(world.calls) == calls
+    assert cold["complete"] and longer["complete"] and len(cold["reviews"]) <= cap
+
+    with reader.store.write() as db:  # and with the larger read first
+        db.execute("DELETE FROM source_cache")
+    assert labelled(await reader.read(entry, larger)) == labelled(longer)
+    assert labelled(await reader.read(entry, cap)) == labelled(cold)

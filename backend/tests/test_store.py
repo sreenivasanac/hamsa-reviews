@@ -106,3 +106,10 @@ def test_old_private_runs_go_but_the_latest_of_a_place_stays(store, monkeypatch)
         store.save_focused_run(name, place, [scored(review(1))], run)
     assert [bool(store.place_reviews(p, j)) for p, j in (("A", "a1"), ("A", "a2"), ("B", "b1"), ("A", "a3"), ("C", "c1"))] == [False, False, True, True, True]
     assert store.evidence_run("A")["run_id"] == "a3" and store.evidence_run("A", "a1") is None
+
+
+def test_only_a_finished_job_opens_the_public_evidence(store):
+    store.save_run("P", [scored(review(1))], result())
+    for stage in ("matching", "ready", "working", "error", "done"):
+        store.save_job(job(stage, stage))
+    assert [s for s in ("matching", "ready", "working", "error", "done") if store.evidence_run("P", s)] == ["done"]

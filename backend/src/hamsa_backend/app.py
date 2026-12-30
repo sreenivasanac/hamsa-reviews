@@ -21,7 +21,7 @@ from .inputs import Finder
 from .jobs import JobManager, Live, need_key
 from .pangram_client import balance, default_factory
 from .photos import PhotoCache
-from .schemas import AnalyzeRequest, BalanceRequest, EstimateRequest, Keys, PlaceRequest, RefocusRequest, ReviewVerdict, Source, VerdictTier
+from .schemas import RUN_ONLY, AnalyzeRequest, BalanceRequest, EstimateRequest, Keys, PlaceRequest, RefocusRequest, ReviewVerdict, Source, VerdictTier
 from .sources import Reader, Upstream
 
 PlaceKey = Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{1,250}$")]
@@ -123,6 +123,8 @@ def create_app(settings: c.Settings | None = None, transport: httpx.AsyncBaseTra
     @app.post("/api/estimate")
     async def price(body: EstimateRequest) -> dict[str, Any]:
         if body.place_key:
+            if extra := sorted(RUN_ONLY & body.model_fields_set):
+                raise UserError(f"place_key prices a new question to a stored brief, which takes no {', '.join(extra)}. Leave out place_key to price a run.")
             return jobs().estimate_refocus(body)
         live = jobs().get(body.job) if body.job else None
         return jobs().estimate(body, live, body.sources, body.sample.model_dump() if body.sample else None)

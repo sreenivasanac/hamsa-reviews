@@ -209,3 +209,32 @@ async def test_a_run_never_costs_more_than_the_estimate_for_the_same_job(api, wo
     assert (await api.run(job, **options))["stage"] == "done"
     spent = 0.04 * sum(len(items) for _, _, items in pangram.submitted)
     assert 0 < spent <= next(p["max_usd"] for p in quote["providers"] if p["provider"] == "pangram")
+
+
+async def test_a_replacement_check_keeps_the_first_receipt(store, pangram):
+    pangram.outcome = "running"
+    ann, _, _ = await check(store, pangram, key="ann", timeout=0)
+    other = [review(9, text="different " * 55)]
+    announced = []
+    for _ in range(2):
+        await PangramCheck(store, pangram.client("bob"), resume_token(store, ann), 0, timeout=0, on_new_token=announced.append).run(other, 10.0, "job", "P", quiet)
+    assert [k for k, _, _ in pangram.submitted] == ["ann", "bob"] and len(announced) == 1 and announced[0] != ann
+    pangram.outcome = "succeeded"
+    _, found, warnings = await check(store, pangram, key="ann", token=ann)
+    assert len(found) == 3 and warnings == []
+    token, found, warnings = await check(store, pangram, key="bob", token=announced[0], reviews=other)
+    assert token == announced[0] and len(found) == 1 and warnings == [] and len(pangram.submitted) == 2
+
+
+async def test_a_run_that_starts_a_new_check_returns_its_new_token(api, app, world, pangram):
+    short = world.body
+    world.body = lambda i, stars: short(i, stars) + " word" * 60
+    options = {"sources": [{"source": "google", "id": HOTEL}], "use_pangram": True}
+    pangram.outcome = "running"
+    old, _, _ = await check(app.state.store, pangram, timeout=0)
+    pangram.outcome = "succeeded"
+    first = await api.run(await api.ready(pick={"id": HOTEL}), pangram_resume_token=old, **options)
+    assert first["pangram_resume_token"] == old and any("cannot open" in w for w in first["warnings"])
+    second = await api.run(await api.ready(pick={"id": HOTEL}), pangram_resume_token=old, **options)
+    assert second["stage"] == "done" and second["pangram_resume_token"] not in (None, old)
+    assert app.state.store.pangram_receipt(content_hash(old))["bulk_id"] == "bulk-1"

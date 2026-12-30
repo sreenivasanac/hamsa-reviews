@@ -52,6 +52,11 @@ class Live:
         self.row.update(done=done, total=total)
         self.publish("progress", {k: self.row[k] for k in ("stage", "label", "done", "total")})
 
+    def new_pangram_token(self, token: str) -> None:
+        """Told at once: a visitor who only had the old token could not collect the check that is about to be paid."""
+        self.pangram_resume_token = token
+        self.publish("pangram_token", {"pangram_resume_token": token})
+
     def warn(self, message: str) -> None:
         if message not in self.row["warnings"]:
             self.row["warnings"].append(message)
@@ -295,7 +300,7 @@ class JobManager:
         found: Json = {}
         if pangram:
             self._step(live, "Checking long reviews with Pangram")
-            check = PangramCheck(self.store, pangram, live.pangram_resume_token, self.settings.pangram_poll_seconds)
+            check = PangramCheck(self.store, pangram, live.pangram_resume_token, self.settings.pangram_poll_seconds, on_new_token=live.new_pangram_token)
             found, notes = await check.run(reviews, pangram_budget, row["job_id"], key, live.progress)
             for note in notes:
                 live.warn(note)
@@ -322,7 +327,9 @@ class JobManager:
             live.warn(note)
         sources = [{"source": e["source"], "id": e["id"], "link": e.get("link"), **listings[e["source"]], "reviews_read": len(reads[e["source"]]["reviews"]),
                     "blend_applied": reads[e["source"]]["blend_applied"]} for e in entries if e["source"] in reads]
-        if options.visit_purpose:
+        if not brief.is_public_brief:  # narrowed to a purpose, or incomplete: the requester's own, never the shared brief
+            if not options.visit_purpose:
+                live.warn("This brief is incomplete, so it is shown to you only and was not published. Run again for a complete one.")
             live.focused_brief = brief.model_dump()
             self.store.save_focused_run(row["job_id"], key, reviews, {"place": place, "sources": sources, "reddit": reddit})
         else:

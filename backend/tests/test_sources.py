@@ -101,3 +101,23 @@ def test_yelps_other_field_names_are_read():
     assert (r["owner_reply"], r["photos"]) == ({"text": "Please call", "date": "2026-10-23"}, ["https://s3-media0.fl.yelpcdn.com/a.jpg"])
     f = norm_yelp_fallback({"id": "2", "rating": 4, "date": "2026-12-01", "text": "x", "images": ["https://s3-media0.fl.yelpcdn.com/b.jpg"]})
     assert (f["id"], f["photos"]) == ("yelp:2", ["https://s3-media0.fl.yelpcdn.com/b.jpg"])
+
+
+def rename_trustpilot(world, empty):
+    """`empty` is a listing with no reviews; safelite.com holds the real one."""
+    page = world.t_crawl4ai_trustpilot_business_reviews
+    nothing = {"rows": [], "data": {"meta": {"warnings": ["x: Safelite · TrustScore 0.0 from 0 reviews", "x: 0 reviews kept (0 reviews match)"]}}}
+    world.t_crawl4ai_trustpilot_business_reviews = lambda p: nothing if p["domain"] == empty else page({**p, "domain": "www.safelite.com"})
+
+
+async def test_an_empty_trustpilot_listing_does_not_hide_the_other_spelling(api, world):
+    rename_trustpilot(world, "www.safelite.com")
+    for request in ({"pick": {"id": GLASS}}, {"q": "https://www.trustpilot.com/review/www.safelite.com"}):
+        tp = next(e for e in (await api.ready(**request))["sources"] if e["source"] == "trustpilot")
+        assert (tp["id"], tp["reviews"], tp["selected"]) == ("safelite.com", 5313, True)
+
+
+async def test_a_yelp_search_without_a_match_is_asked_once(reader, world):
+    world.t_litescrape_yelp_business_search = lambda p: {"organic_results": []}
+    assert await reader.find_yelp("Hotel Valencia", "San Jose") == []
+    assert reader.store.calls_today("treg") == 1

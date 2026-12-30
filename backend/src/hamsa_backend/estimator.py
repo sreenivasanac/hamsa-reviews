@@ -51,7 +51,8 @@ def verdict_usd(provider: str, model: str, genuine_reviews: float, gemini_tier: 
 def verdict_line(provider: str, model: str, genuine_reviews: float, gemini_tier: str) -> dict[str, Any]:
     usd = verdict_usd(provider, model, genuine_reviews, gemini_tier)
     return {"provider": provider, "model": model, "for": "writing the brief", "usd": usd, "max_usd": round(usd * c.VERDICT_ATTEMPTS, 4),
-            "note": "If the first answer cannot be used, it is asked for once more on your key. The maximum includes that."}
+            "note": "An estimate from typical brief lengths. If the first answer is lost or cannot be used, it is asked for once more on your key; "
+                    "the maximum is the estimate for both requests, and no more are sent."}
 
 
 def _priced(providers: list[dict[str, Any]], **rest: Any) -> dict[str, Any]:

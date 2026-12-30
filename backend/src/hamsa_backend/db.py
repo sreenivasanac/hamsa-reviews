@@ -193,7 +193,7 @@ class Store:
             db.execute(f"INSERT OR REPLACE INTO briefs ({','.join(row)}) VALUES ({','.join('?' * len(row))})", list(row.values()))
 
     def save_focused_run(self, job_id: str, place_key: str, reviews: list[dict[str, Any]], run: dict[str, Any]) -> None:
-        """Store what a run narrowed to a visit purpose read, apart from the public brief's reviews. Old private runs go,
+        """Store what a private run read (narrowed to a visit purpose, or an incomplete brief), apart from the public brief's reviews. Old private runs go,
         except the latest of each place."""
         now = time.time()
         with self.write() as db:
@@ -251,11 +251,12 @@ class Store:
         }
 
     def evidence_run(self, place_key: str, job_id: str | None = None) -> dict[str, Any] | None:
-        """{run_id, place, sources, reddit} of the run whose reviews answer for a place: the given job's own; without a
+        """{run_id, place, sources, reddit} of the run whose reviews answer for a place: the given finished job's own; without a
         job the public brief's (run_id ''), or the latest private run's while there is no public one."""
         if job_id:
             row = self._one("SELECT * FROM focused_runs WHERE job_id = ? AND place_key = ?", (job_id, place_key))
-            if row is None and (self.get_job(job_id) or {}).get("place_key") != place_key:
+            job = self.get_job(job_id) if row is None else None
+            if row is None and not (job and job["place_key"] == place_key and job["stage"] == "done"):
                 return None
         else:
             row = None

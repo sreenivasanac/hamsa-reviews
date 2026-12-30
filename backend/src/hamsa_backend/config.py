@@ -55,7 +55,7 @@ VERDICT_BASE_TOKENS = 8_000  # instructions, numbers and up to 5 Reddit threads
 VERDICT_TOKENS_PER_REVIEW = 175
 VERDICT_OUTPUT_TOKENS = 7_000  # reasoning included
 VERDICT_SECONDS = 120
-VERDICT_ATTEMPTS = 2  # an unusable answer is asked for once more, on the visitor's key
+VERDICT_ATTEMPTS = 2  # requests a brief may take on the visitor's key, whether an answer was lost or unusable
 VERDICT_TIMEOUT_SECONDS = 420
 GENUINE_SHARE_ESTIMATE = 0.55
 SAMPLE_DEFAULTS = {"pangram_units_per_review": 0.8, "long_share": 0.45, "images_per_review": 0.2}
@@ -105,7 +105,7 @@ LOW_STAR_SOURCES = frozenset({"google", "yelp"})  # the others cannot list their
 RECENCY_SHARE, LOW_STAR_SHARE = 0.80, 0.20
 BLEND_THRESHOLD_REVIEWS = 300
 LOW_STAR_MAX = 3  # the low-star slice stops where the site's lowest-first order reaches 4 stars
-EARLY_END_SHARE = 0.9  # a listing that ends before this share of the expected rows was cut short
+EARLY_END_SHARE = 0.9  # a last page before this share of the listed total was cut short
 
 HISTORY_PER_PLACE, HISTORY_LIMIT, HISTORY_WORKERS = 40, 40, 6
 SNIPPET_CHARS = 500

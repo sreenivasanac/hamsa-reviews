@@ -214,3 +214,44 @@ async def test_refocusing_a_private_run_uses_the_sources_and_reddit_it_read(api,
 
 async def test_refocus_without_a_brief_is_not_found(api):
     assert (await api.post("/api/result/nowhere/refocus", {"visit_purpose": "a wedding", "keys": {"grok": "k"}})).status_code == 404
+
+
+async def test_an_incomplete_draft_never_replaces_the_public_brief(api, world):
+    options = {"sources": [{"source": "google", "id": HOTEL}]}
+    first = await api.run(await api.ready(pick={"id": HOTEL}), **options)
+    world.brief = {"questions_to_ask": [], "headline_recommendation": "Draft"}
+    job = await api.ready(pick={"id": HOTEL})
+    done = await api.run(job, **options)
+    assert done["stage"] == "done" and done["result"] == first["result"]
+    draft = done["focused_brief"]
+    assert (draft["headline_recommendation"], draft["is_public_brief"], draft["visit_purpose"]) == ("Draft", False, None)
+    assert any("not published" in w for w in done["warnings"])
+    assert (await api.get(f"/api/result/{HOTEL}/reviews", job=job["job_id"])).json()["total"] > 0
+
+
+async def test_an_incomplete_first_draft_is_not_published_either(api, world):
+    world.brief = {"questions_to_ask": []}
+    done = await api.run(await api.ready(pick={"id": HOTEL}))
+    assert done["result"] is None and done["focused_brief"] and (await api.get("/api/directory")).json()["total"] == 0
+
+
+@pytest.mark.parametrize("answers,brief_expected", [(["lost", "good"], True), (["lost", "bad"], False), (["bad", "lost"], False), (["lost", "lost"], False)])
+async def test_no_more_requests_are_sent_than_the_price_covers(world, answers, brief_expected):
+    left, model, write_brief = list(answers), world.model, world.write
+
+    async def flaky(request, host, path):
+        answer = left.pop(0) if left else "good"
+        world.raw_verdicts = ["not JSON"] if answer == "bad" else []
+        made = await model(request, host, path)
+        if answer == "lost":  # the provider did the work, the answer never arrived
+            raise httpx.ReadTimeout("gone", request=request)
+        return made
+
+    world.model = flaky
+    if brief_expected:
+        _, warnings = await write(world)
+        assert len(warnings) == 1 and "asked twice" in warnings[0] and "did not arrive" in warnings[0]
+    else:
+        with pytest.raises(ProviderError):
+            await write(world)
+    assert len(world.verdict_requests) == 2 and left == []

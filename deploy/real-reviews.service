@@ -1,13 +1,15 @@
-# systemd unit for Review Sieve. One process: jobs are held in memory.
+# systemd unit for Hamsa Reviews. One process: runs in progress and visitors' keys are held in its memory.
 [Unit]
-Description=Review Sieve (real-reviews)
+Description=Hamsa Reviews (real-reviews)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 User=agent
 WorkingDirectory=/home/agent/apps/real-reviews
-ExecStart=/usr/bin/python3 server.py
+EnvironmentFile=/home/agent/apps/real-reviews/.env
+# no access log: its lines would hold searches and the ids that open private runs
+ExecStart=/home/agent/apps/real-reviews/.venv/bin/uvicorn hamsa_backend.app:app --host 127.0.0.1 --port 8040 --no-access-log
 Restart=always
 RestartSec=3
 UMask=0077

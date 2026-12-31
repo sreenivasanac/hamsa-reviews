@@ -39,7 +39,8 @@ class Upstream:
     def __init__(self, client: httpx.AsyncClient, store: Store, settings: c.Settings) -> None:
         self.client, self.store, self.settings = client, store, settings
 
-    async def treg(self, endpoint: str, *, body: Json | None = None, tries: int = 2, timeout: float = 45, **params: Any) -> Json:
+    async def treg(self, endpoint: str, *, body: Json | None = None, tries: int = 2,
+                   timeout: float = 45, **params: Any) -> Json:  # noqa: ASYNC109 - handed to httpx, which enforces it per phase
         s = self.settings
         if not s.treg_token:
             raise SourceFetchError("This server is not set up to read reviews yet.")
@@ -188,7 +189,9 @@ async def _collect(get_page: Callable[[Any, int, int], Awaitable[Page]], target_
             fresh = _usable(page, known, first=cursor is None)
         except (SourceFetchError, DailyCapExceeded, *BAD_SHAPE) as e:
             if not known:
-                raise SourceFetchError("The review page could not be read.") if isinstance(e, BAD_SHAPE) else e
+                if isinstance(e, BAD_SHAPE):
+                    raise SourceFetchError("The review page could not be read.") from None
+                raise
             out.partial = True
             break
         if cursor is None:

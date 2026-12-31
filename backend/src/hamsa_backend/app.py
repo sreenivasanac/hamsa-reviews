@@ -8,13 +8,16 @@ from typing import Annotated, Any, Literal
 
 import httpx
 from fastapi import Depends, FastAPI, Path, Query, Request
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from starlette.datastructures import Headers, MutableHeaders
+from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from . import config as c
+from . import spa
 from .db import DIRECTORY_SORTS, REVIEW_SORTS, Store
 from .errors import SourceFetchError, UserError
 from .inputs import Finder
@@ -28,6 +31,16 @@ PlaceKey = Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{1,250}$")]
 PageNumber = Annotated[int, Query(ge=1, le=10_000)]
 PageSize = Annotated[int, Query(ge=1, le=100)]
 Search = Annotated[str, Query(max_length=200)]
+
+
+def review_ids(ids: Annotated[str | None, Query(max_length=2_000, description="Comma-separated review ids, for the reviews behind one claim")] = None) -> list[str] | None:
+    """A bounded list of review ids, or None when the filter is not used."""
+    if ids is None:
+        return None
+    found = list(dict.fromkeys(i.strip() for i in ids.split(",") if i.strip()))
+    if not 1 <= len(found) <= c.MAX_REVIEW_ID_FILTER or any(len(i) > c.MAX_REVIEW_ID_CHARS for i in found):
+        raise UserError("That list of reviews could not be read.", 422)
+    return found
 
 
 class Guard:
@@ -104,6 +117,14 @@ def create_app(settings: c.Settings | None = None, transport: httpx.AsyncBaseTra
         fields = sorted({".".join(str(p) for p in x["loc"][1:]) for x in e.errors()} - {""})
         return JSONResponse({"error": f"Check these fields: {', '.join(fields)}." if fields else "That request could not be read.", "fields": fields}, 422)
 
+    @app.exception_handler(HTTPException)
+    async def on_http_error(request: Request, e: HTTPException) -> Response:
+        """The app's pages and files are served here, after every route had its turn, so none is ever hidden by them."""
+        if e.status_code != 404:
+            return await http_exception_handler(request, e)
+        found = spa.page(app.state.settings.frontend_dist, request.url.path, store().get_result) if request.method in ("GET", "HEAD") else None
+        return found or JSONResponse({"error": "Not found."}, 404)
+
     # --- finding a business -----------------------------------------------------
     @app.get("/api/health")
     async def health() -> dict[str, Any]:
@@ -169,14 +190,14 @@ def create_app(settings: c.Settings | None = None, transport: httpx.AsyncBaseTra
         return found
 
     @app.get("/api/result/{key}/reviews")
-    async def reviews(key: PlaceKey, verdict: Literal["genuine"] | ReviewVerdict | None = None, source: Source | None = None,
+    async def reviews(key: PlaceKey, verdict: Literal["genuine", "filtered", "judged"] | ReviewVerdict | None = None, source: Source | None = None,
                       stars: Annotated[int | None, Query(ge=1, le=5)] = None, has_photos: bool | None = None,
                       fetch_bucket: Literal["recent", "low_star"] | None = None, q: Search = "", sort: Literal[*REVIEW_SORTS] = "newest",
-                      page: PageNumber = 1, page_size: PageSize = 20,
+                      page: PageNumber = 1, page_size: PageSize = 20, ids: Annotated[list[str] | None, Depends(review_ids)] = None,
                       job: Annotated[str | None, Query(max_length=32, description="A private run's own evidence")] = None) -> dict[str, Any]:
         run = store().evidence_run(key, job)
         found = run and store().list_reviews(key, run["run_id"], verdict=verdict, source=source, stars=stars, has_photos=has_photos, fetch_bucket=fetch_bucket, q=q,
-                                     sort=sort, page=page, page_size=page_size)
+                                     review_ids=ids, sort=sort, page=page, page_size=page_size)
         if found is None:
             raise UserError("There are no stored reviews for this business.", 404)
         return found

@@ -6,7 +6,7 @@ import pytest
 
 from hamsa_backend import config as c
 from hamsa_backend.errors import ProviderError
-from hamsa_backend.system1 import System1, TokenPacer, build_state, parse_scores
+from hamsa_backend.system1 import System1, TokenPacer, build_state, parse_scores, questions
 
 from .fakes import HOTEL, PNG
 from .helpers import review
@@ -132,3 +132,12 @@ async def test_malformed_null_weight_counts_as_unscored(world):
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         scores = await System1(client, "jev", "k", retry_base=0).score_reviews([(STATE, ()), (STATE, ())], quiet)
     assert scores[0] is None and scores[1]["verdict"] == "genuine_detailed"
+
+
+def test_an_ai_flag_alone_is_never_reason_enough():
+    """Asked of both providers in every question that could drop a review."""
+    for provider in ("jev", "gemini"):
+        asked = questions(provider)
+        for name in ("verdict", "weight", "genuine", "ai_written"):
+            told = json.dumps(asked[name]["instructions"])
+            assert "ai_text_detector" in told and "polish" in told and "never" in told

@@ -1,0 +1,63 @@
+/* The Window placard tokens. Screens use these names, never a raw colour. */
+:root {
+  --ground: #edf1f1;
+  --sheet: #fff;
+  --ink: #14201d;
+  --ink-2: #48554f;
+  --line: #cbd4d3;
+  --line-strong: #7c8a87;
+  --action: #1d3fbb;
+  --action-tint: #e6ebfb;
+  --unread: #cfdce0;
+  --go: #1b7446;
+  --caution: #ffc61a;
+  --stop: #ae2a19;
+  --caution-tint: #fff3cc;
+  --stop-tint: #fbe6e2;
+  --go-tint: #dff1e6;
+  --filtered: #a9b8bc;
+  --r-control: 8px;
+  --r-sheet: 14px;
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+  --s7: 48px;
+  --s8: 64px;
+  --action-hover: #15309a;
+  --off: #dce3e3;
+  --off-ink: #5a6763;
+  --skeleton: #dae1e1;
+  --placeholder: #5f6c68;
+  --star-off: #b9c4c4;
+  --night: #0d1412;
+  --on-dark: #fff;
+  --veil: rgba(14, 22, 20, 0.55);
+  --chev: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2218%22%20height%3D%2218%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%2314201D%22%20stroke-width%3D%222.2%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22m6%209%206%206%206-6%22%2F%3E%3C%2Fsvg%3E");
+}
+
+/* Arial at Libre Franklin's proportions, so the text does not move when the font arrives */
+@font-face {
+  font-family: "Libre Franklin Fallback";
+  src: local("Arial");
+  size-adjust: 104%;
+  ascent-override: 93%;
+  descent-override: 24%;
+  line-gap-override: 0%;
+}
+
+@theme inline {
+  --color-ground: var(--ground);
+  --color-sheet: var(--sheet);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-line: var(--line);
+  --color-action: var(--action);
+  --color-stop: var(--stop);
+  --color-go: var(--go);
+  --color-caution: var(--caution);
+  --color-filtered: var(--filtered);
+  --font-sans: "Libre Franklin Variable", "Libre Franklin Fallback", Arial, sans-serif;
+}

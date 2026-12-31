@@ -106,6 +106,7 @@ def test_evidence_numbers_and_recency_splits():
     assert evidence["star_distribution"]["genuine"] == {"1": 0, "2": 1, "3": 0, "4": 1, "5": 1}
     t = evidence["rating_transparency"]
     assert (t["all_reviews"], t["genuine_only"], t["genuine_without_4_star"], t["photo_backed_genuine"]) == (4.2, 3.67, 3.5, 4.0)
+    assert t["photo_backed_count"] == 1
     assert t["weighted"] == 4.09  # (5*1 + 2*.5 + 4*1 + 5*.25) / 2.75
     splits = evidence["recency_splits"]
     assert [(splits[k]["reviews"], splits[k]["genuine"], splits[k]["genuine_mean"]) for k in ("last_6_months", "6_12_months", "older")] == [

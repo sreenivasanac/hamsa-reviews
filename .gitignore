@@ -6,3 +6,7 @@ __pycache__/
 .pytest_cache/
 *.db
 *.sqlite*
+node_modules/
+frontend/dist/
+*.tsbuildinfo
+.impeccable/

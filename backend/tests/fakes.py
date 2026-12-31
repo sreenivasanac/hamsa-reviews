@@ -4,6 +4,7 @@ The parameter names, enums and limits are copied from the provider catalogs (tre
 breaks one gets the HTTP 400 the real service gives and is recorded in `violations`, which the fixtures assert is empty.
 Any host that is not listed here is refused, so no test can reach the network.
 """
+import asyncio
 import json
 import re
 import struct
@@ -93,6 +94,7 @@ class World:
         self.brief = {}  # overrides for what the verdict model answers
         self.raw_verdicts = []  # exact answers to give first, before the generated one
         self.verdict_requests = []
+        self.verdict_asked = asyncio.Event()  # set by the first of them
         self.gate = None  # an asyncio.Event the verdict call waits for
 
     def transport(self):
@@ -260,6 +262,7 @@ class World:
         if path.endswith(("/systemone", "/decisions")):
             return self.decide(host, body)
         self.verdict_requests.append((host, path, dict(request.headers), body))
+        self.verdict_asked.set()
         if self.gate:
             await self.gate.wait()
         if failure := self.fail.get(host):
@@ -321,6 +324,7 @@ class PangramAccount:
         self.credit, self.jobs, self.submitted, self.outcome, self.on_poll = credit, {}, [], "succeeded", None
         self.on_submit = None  # called once a submission is accepted and billed
         self.unreadable = 0  # how many of a job's texts fail
+        self.verdict = {}  # overrides for the result of every text
 
     def client(self, key):
         return FakePangram(self, key)
@@ -374,4 +378,9 @@ class FakePangram:
         rows = [{"id": i["id"], "index": n, "task_id": f"t{n}", "stage": "done", "error": None} for n, i in enumerate(self._job(bulk_id))]
         good = len(rows) - self.account.unreadable
         return {"bulk_id": bulk_id, "total_items": len(rows), "failed_items": [{**r, "stage": "failed", "error": "unreadable"} for r in rows[good:]], "items": [
-            {**r, "result": {"prediction_short": "Human", "fraction_ai": 0.0, "fraction_ai_assisted": 0.0, "fraction_human": 1.0, "headline": "Human"}} for r in rows[:good]]}
+            {**r, "result": {  # the shape documented by pangram-sdk 1.2.0 for Pangram 4 (text_classifier.py, `predict`)
+                "stage": "STAGE_SUCCESS", "version": "4.2", "headline": "Human Written", "prediction": "We are confident this text was written by a human.",
+                "prediction_short": "Human", "fraction_ai": 0.0, "fraction_ai_assisted": 0.0, "fraction_human": 1.0, "num_ai_segments": 0,
+                "num_ai_assisted_segments": 0, "num_human_segments": 1, "windows": [{"text": "...", "label": "Human Written", "ai_assistance_score": 0.01,
+                                                                                    "confidence": "High", "word_count": 60, "is_humanized": False}],
+                **self.account.verdict}} for r in rows[:good]]}

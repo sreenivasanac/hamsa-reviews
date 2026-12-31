@@ -215,7 +215,8 @@ def build_evidence(reviews: list[Review], listings: dict[str, dict[str, Any]], s
         "verdict_counts": dict(sorted(verdicts.items())),
     }
     evidence = {
-        "timeline_weekly": [{"week": w, "source": s, "reviews": len(items), "genuine": sum(map(is_genuine, items))} for (w, s), items in sorted(timeline.items())],
+        "timeline_weekly": [{"week": w, "source": s, "reviews": len(items), "genuine": sum(map(is_genuine, items)),
+                             "filtered": sum(not is_genuine(r) and r["verdict"] != c.UNSCORED for r in items)} for (w, s), items in sorted(timeline.items())],
         "star_distribution": {"all": stars_of(rows), "genuine": stars_of(genuine)},
         "rating_transparency": {
             "all_reviews": average(rows),
@@ -223,6 +224,7 @@ def build_evidence(reviews: list[Review], listings: dict[str, dict[str, Any]], s
             "weighted": _weighted(rows),
             "genuine_without_4_star": average([r for r in genuine if r["stars"] != 4]),
             "photo_backed_genuine": average([r for r in genuine if r["photos"]]),
+            "photo_backed_count": sum(bool(r["photos"]) for r in genuine),
             "per_source": {s: {"listed": (listings.get(s) or {}).get("rating"), "reviews": len(items), "all_reviews": average(items),
                                "genuine": sum(map(is_genuine, items)), "genuine_only": average([r for r in items if is_genuine(r)])}
                            for s, items in per_source.items()},

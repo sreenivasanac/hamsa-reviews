@@ -241,7 +241,9 @@ class Store:
         rows = self._all(f"SELECT {CARD_COLUMNS} FROM briefs WHERE {clause} ORDER BY {DIRECTORY_SORTS[sort]}, place_key LIMIT ? OFFSET ?",
                          [*args, page_size, (page - 1) * page_size])
         cards = [{**{k: r[k] for k in r.keys() if k != "sources_json"}, "sources": [s["source"] for s in json.loads(r["sources_json"])]} for r in rows]
-        return {"results": cards, "total": total, "page": page, "page_size": page_size}
+        facets = {name: [r[column] for r in self._all(f"SELECT DISTINCT {column} FROM briefs WHERE schema_version = ? AND {column} != '' ORDER BY {column}",
+                                                      (c.SCHEMA_VERSION,))] for name, column in (("cities", "city"), ("categories", "category"))}
+        return {"results": cards, "total": total, "page": page, "page_size": page_size, "facets": facets}
 
     def _review(self, row: sqlite3.Row) -> dict[str, Any]:
         return {
@@ -251,10 +253,11 @@ class Store:
         }
 
     def evidence_run(self, place_key: str, job_id: str | None = None) -> dict[str, Any] | None:
-        """{run_id, place, sources, reddit} of the run whose reviews answer for a place: the given finished job's own; without a
+        """{run_id, place, sources, reddit} of the run whose reviews answer for a place: the given finished job's own, for as long as its link works; without a
         job the public brief's (run_id ''), or the latest private run's while there is no public one."""
         if job_id:
-            row = self._one("SELECT * FROM focused_runs WHERE job_id = ? AND place_key = ?", (job_id, place_key))
+            row = self._one("SELECT * FROM focused_runs WHERE job_id = ? AND place_key = ? AND created_at > ?",
+                            (job_id, place_key, time.time() - c.JOB_TTL_SECONDS))
             job = self.get_job(job_id) if row is None else None
             if row is None and not (job and job["place_key"] == place_key and job["stage"] == "done"):
                 return None
@@ -271,15 +274,22 @@ class Store:
         return [self._review(r) for r in self._all("SELECT * FROM reviews WHERE place_key = ? AND run_id = ? ORDER BY date DESC, review_id", (place_key, run_id))]
 
     def list_reviews(self, place_key: str, run_id: str = "", *, verdict: str | None = None, source: str | None = None, stars: int | None = None,
-                     has_photos: bool | None = None, fetch_bucket: str | None = None, q: str = "", sort: str = "newest",
+                     has_photos: bool | None = None, fetch_bucket: str | None = None, q: str = "", review_ids: list[str] | None = None, sort: str = "newest",
                      page: int = 1, page_size: int = 20) -> dict[str, Any] | None:
-        """One page of the reviews one run read, or None when nothing is stored for it. `verdict=genuine` covers both genuine tags."""
+        """One page of the reviews one run read, or None when nothing is stored for it. `verdict=genuine` covers both genuine tags,
+        `verdict=filtered` every judged review that has neither, and `verdict=judged` all the models gave an answer for."""
         if self._one("SELECT 1 FROM reviews WHERE place_key = ? AND run_id = ? LIMIT 1", (place_key, run_id)) is None:
             return None
         where, args = ["place_key = ?", "run_id = ?"], [place_key, run_id]
         if verdict == "genuine":
             where.append("verdict IN (?, ?)")
             args += c.GENUINE_VERDICTS
+        elif verdict == "filtered":
+            where.append("verdict NOT IN (?, ?, ?)")
+            args += (*c.GENUINE_VERDICTS, c.UNSCORED)
+        elif verdict == "judged":
+            where.append("verdict != ?")
+            args.append(c.UNSCORED)
         elif verdict:
             where.append("verdict = ?")
             args.append(verdict)
@@ -291,6 +301,9 @@ class Store:
         if q:
             where.append("(text LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\')")
             args += [_like(q)] * 2
+        if review_ids:
+            where.append(f"review_id IN ({','.join('?' * len(review_ids))})")
+            args += review_ids
         clause = " AND ".join(where)
         total = self._one(f"SELECT COUNT(*) AS n FROM reviews WHERE {clause}", args)["n"]
         rows = self._all(f"SELECT * FROM reviews WHERE {clause} ORDER BY {REVIEW_SORTS[sort]}, review_id LIMIT ? OFFSET ?",

@@ -23,7 +23,7 @@ Hamsa Reviews (named after the mythical swan *hamsa*, famed for separating milk 
 - An actionable **"Questions to ask before you commit"** checklist (3–6 checks tied to dated complaints, check-off/copy buttons, one-click jump to supporting reviews).
 - **Hidden caveats inside 4★ & 5★ reviews**, holistic genuine strengths, and a curated **real customer photo strip** (genuine visits only).
 
-All review-audit depth (burst timeline chart, listed vs. genuine star distribution, interactive rating transparency breakdown, paginated review list with URL-synced filters/sort, hover authenticity tooltips, and reviewer profile drawers) lives cleanly inside a secondary **Evidence** tab rather than cluttering the default brief.
+All review-audit depth (burst timeline chart, listed vs. genuine star distribution, interactive rating transparency breakdown, paginated review list with URL-synced filters/sort, hover/click authenticity explanations, and reviewer profile drawers) lives cleanly inside a secondary **Evidence** tab rather than cluttering the default brief.
 
 Success means a visitor can search or paste a business link, see an accurate upfront cost estimate, open a cached brief or run a fresh one, grasp real recent risks and what to ask the business in seconds, and click into the Evidence tab whenever they want proof.
 
@@ -64,7 +64,7 @@ Unlike single-platform heuristic checkers, black-box trust scores, or overwhelmi
 
 - **Phase 1 experiment report (`docs/phase1_experiments.md`):** 10 Bay Area businesses, 3,058 enriched reviews, 157 hand-labeled gold reviews comparing `jev-1.16.0` (raw vs. forensic), `gemini-decision-2` (text vs. multimodal photos), and `grok-4.7`.
 - Existing cached audits and raw Nissan of Gilroy datasets in `data/` (4 saved v2 audits including Nissan of Gilroy, CarMax, Original Joe's, Kaiser Permanente Gilroy Medical Offices; 7 saved audits on Hetzner).
-- Existing screenshots in `docs/screenshots/` (`search.jpg`, `setup.jpg`, `result.jpg`) serve as anti-reference for the discarded v1 UI.
+- Approved mockups for the v2 interface in `docs/design/`, and current screenshots in `docs/screenshots/`.
 - Real-world anchor case: Nissan of Gilroy (`https://maps.app.goo.gl/tdcaAs9WunXLpYy38`, 619 Google reviews + Yelp) plus 7–9 additional diverse local businesses to be fetched during Phase 1 experiments.
 
 ## Product Principles

@@ -80,3 +80,48 @@ async def test_a_restart_ends_the_run_and_keeps_the_briefs(world, settings, pang
         found = (await client.get(f"/api/job/{job['job_id']}")).json()
         assert found["stage"] == "error" and "restarted" in found["error"]
         assert (await client.get(f"/api/result/{GLASS}")).json() == kept["result"]
+
+
+async def test_cited_reviews_are_found_on_any_page_of_the_public_brief(api):
+    await api.run(await api.ready(pick={"id": HOTEL}))
+    oldest = (await api.get(f"/api/result/{HOTEL}/reviews", sort="oldest", page_size=2)).json()["results"]
+    first_page = (await api.get(f"/api/result/{HOTEL}/reviews")).json()["results"]
+    ids = [r["id"] for r in oldest]
+    assert not set(ids) & {r["id"] for r in first_page}  # far past page 1
+    found = (await api.get(f"/api/result/{HOTEL}/reviews", ids=",".join([*ids, ids[0], "google:not-here", ""]))).json()
+    assert found["total"] == 2 and {r["id"] for r in found["results"]} == set(ids)
+
+
+async def test_cited_reviews_of_a_private_run_come_from_that_run(api):
+    done = await api.run(await api.ready(pick={"id": HOTEL}), visit_purpose="a weekend stay")
+    cited = done["focused_brief"]["problems_to_watch"][0]["supporting_review_ids"]
+    found = (await api.get(f"/api/result/{HOTEL}/reviews", ids=",".join(cited), job=done["job_id"])).json()
+    assert {r["id"] for r in found["results"]} == set(cited)
+    assert (await api.get(f"/api/result/{HOTEL}/reviews", ids=",".join(cited), job="another-job")).status_code == 404
+
+
+async def test_a_list_of_ids_is_bounded(api):
+    await api.run(await api.ready(pick={"id": HOTEL}))
+    fifty = ",".join(f"google:{n}" for n in range(50))
+    assert (await api.get(f"/api/result/{HOTEL}/reviews", ids=fifty)).status_code == 200
+    for bad in (fifty + ",google:50", "x" * 2_001, "y" * 121, ",", ""):
+        assert (await api.get(f"/api/result/{HOTEL}/reviews", ids=bad)).status_code == 422
+
+
+async def test_the_directory_lists_the_cities_and_categories_a_visitor_can_choose(api):
+    assert (await api.get("/api/directory")).json()["facets"] == {"cities": [], "categories": []}
+    for ident in (HOTEL, GLASS):
+        await api.run(await api.ready(q=ident))
+    everything = (await api.get("/api/directory")).json()
+    assert everything["facets"]["categories"] == sorted({x["category"] for x in everything["results"]})
+    # choices stay whole while a filter hides the other briefs, or a visitor could never switch from one city to the next
+    assert (await api.get("/api/directory", category="hotel", page_size=1)).json()["facets"] == everything["facets"]
+
+
+async def test_filtered_reviews_are_the_judged_ones_that_are_not_genuine(api):
+    await api.run(await api.ready(pick={"id": HOTEL}))
+    url = f"/api/result/{HOTEL}/reviews"
+    totals = {v: (await api.get(url, verdict=v)).json()["total"] for v in ("genuine", "filtered", "unscored")}
+    assert totals["filtered"] > 0 and sum(totals.values()) == (await api.get(url)).json()["total"]
+    shown = (await api.get(url, verdict="filtered", page_size=100)).json()["results"]
+    assert not {r["verdict"] for r in shown} & {"genuine_detailed", "genuine_brief", "unscored"}

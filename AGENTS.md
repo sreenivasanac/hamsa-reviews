@@ -12,7 +12,7 @@ See `PRODUCT.md` for full product scope and `docs/phase1_experiments.md` for Pha
 - Run it free, over fake review sites and models: `cd frontend && pnpm build`, then `cd backend && uv run uvicorn tests.fake_app:app --port 18040`.
 - Run the real server: `cd backend && uv run uvicorn hamsa_backend.app:app --port 8041`. Searches and fetches spend the server's treg and Places calls.
 - Design: `DESIGN.md` for the rules, `frontend/src/styles/tokens.css` for the values, `docs/design/` for the approved mockups.
-- Live site: `https://reviews.pragnyalabs.com` on Hetzner (service `real-reviews`, port 8040, `deploy.sh`). It runs v1 until the v2 cutover; do not disturb it before then.
+- Live site: `https://reviews.pragnyalabs.com` on Hetzner (service `real-reviews`, port 8040, `deploy.sh`). `hamsa-reviews.pragnyalabs.com` redirects to it.
 
 ## Rules to hold in review
 

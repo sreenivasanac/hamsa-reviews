@@ -1,6 +1,7 @@
 #!/bin/sh
 # The one switch from v1 to v2 on the server. Usage: ./deploy/cutover.sh SEED_DIR
 # SEED_DIR holds the first briefs: a stopped local server's data folder, with hamsa.db (WAL checkpointed) and photos/.
+# Its businesses must all be in deploy/showcase.txt, the approved list.
 # v2 is copied beside v1, started there on a spare port with the seed, and only then swapped in. v1 keeps running until that moment,
 # and any failure after it puts v1's code, service and nginx site back.
 set -e

@@ -30,7 +30,7 @@ cp -R "$NEW/data" "$TRY/data"
 TRIAL=$!
 trap 'kill "$TRIAL" 2>/dev/null || true; rm -rf "$TRY"' EXIT
 healthy "$SPARE_PORT" || { echo "v2 did not start. v1 is untouched."; exit 1; }
-python3 "$NEW/deploy/check_briefs.py" "$SPARE_PORT" > "$TRY/roster" || { echo "The seed is not complete. v1 is untouched."; exit 1; }
+python3 "$NEW/deploy/check_briefs.py" "$SPARE_PORT" > "$TRY/roster" || { echo "The seed is not complete or not approved. v1 is untouched."; exit 1; }
 cat "$TRY/roster"
 curl -fsS "http://127.0.0.1:$SPARE_PORT/" | grep -q '<div id="root"' || { echo "v2 does not serve its pages. v1 is untouched."; exit 1; }
 kill "$TRIAL"; wait "$TRIAL" 2>/dev/null || true

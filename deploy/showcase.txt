@@ -1,0 +1,6 @@
+# The businesses approved for the first public directory: "place_key name", one per line. check_briefs.py refuses any other.
+# Written by hand from the approved plan, never from a seed. Fewer of them may be seeded, down to its LEAST_BRIEFS.
+ChIJObOBDSfjkYARnnlcyxwm3p8 Nissan of Gilroy
+ChIJKww9ZLrMj4ARb-KGDMCdo_I Original Joe's, San Jose
+ChIJ5_H1-3k0joARTy22iaQbZDE Hillsdale Dental Care
+ChIJHRX-0mThkYARqcg-9Y_nrGg St. Louise Regional Hospital

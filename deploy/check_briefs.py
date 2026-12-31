@@ -1,12 +1,14 @@
 """Whether a server on this machine serves the first briefs whole. Usage: check_briefs.py PORT [ROSTER]
 
 Fetches every brief the directory lists and every photo of its strip, and prints one "place_key name" line per brief. With ROSTER, the
-file those lines were kept in, the briefs must be the same ones. Exits 1 with the reason otherwise.
+file those lines were kept in, the briefs must be the same ones. Every business must be on the approved list, showcase.txt. Exits 1 with the reason otherwise.
 """
 import json
 import subprocess
 import sys
+from pathlib import Path
 
+APPROVED = Path(__file__).with_name("showcase.txt")
 LEAST_BRIEFS = 3  # the showcase the site opens with
 
 
@@ -18,6 +20,9 @@ def roster(port: str) -> str:
     listed = json.loads(get(port, "/api/directory?page_size=50"))["results"]
     if len(listed) < LEAST_BRIEFS:
         sys.exit(f"The directory lists {len(listed)} briefs; the site opens with {LEAST_BRIEFS} or more.")
+    approved = {line.split()[0] for line in APPROVED.read_text(encoding="utf-8").splitlines() if line.strip()}
+    if strangers := [f"{card['place_key']} {card['name']}" for card in listed if card["place_key"] not in approved]:
+        sys.exit(f"Not on the approved list (deploy/{APPROVED.name}): {', '.join(strangers)}")
     for card in listed:
         for photo in json.loads(get(port, f"/api/result/{card['place_key']}"))["brief"]["genuine_photo_strip"]:
             if not get(port, f"/api/photos/{photo['photo_id']}"):

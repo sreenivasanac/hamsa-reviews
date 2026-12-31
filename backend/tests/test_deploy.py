@@ -52,6 +52,7 @@ def server(tmp_path):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
         shutil.copytree(REPO / "deploy", new / "deploy", dirs_exist_ok=True)
+        (new / "deploy/showcase.txt").write_text("# approved\n" + "".join(f"P{n} Shop {n}\n" for n in range(4)))
 
     for name, body in STUBS.items():
         script(tmp_path / "bin" / name, body)
@@ -64,7 +65,7 @@ def server(tmp_path):
 
     def cut_over(fail=""):
         stage()
-        serve_briefs(tmp_path / "served/8049", 1 if fail == "seed" else 3, photos=fail != "photos")
+        serve_briefs(tmp_path / "served/8049", {"seed": 1, "stranger": 5}.get(fail, 3), photos=fail != "photos")
         serve_briefs(tmp_path / "served/8040", 4 if fail == "roster" else 3)
         env = {"SERVED": str(tmp_path / "served"), "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "HOME": str(home), "CUTOVER_ROOT": str(root), "LOG": str(tmp_path / "log"), "FAIL": fail}
         return subprocess.run(["sh", new / "deploy/cutover-server.sh"], env=env, capture_output=True, text=True, timeout=30, check=False)
@@ -91,11 +92,15 @@ def test_the_first_cutover_swaps_v2_in_and_keeps_what_v1_had(server):
     assert [p.relative_to(server.app).as_posix() for p in server.app.rglob("hamsa.db*")] == ["data/hamsa.db"]
 
 
-@pytest.mark.parametrize("fail", ["trial", "seed", "photos", "unit"])
+@pytest.mark.parametrize("fail", ["trial", "seed", "stranger", "photos", "unit"])
 def test_a_v2_that_does_not_work_never_touches_v1(server, fail):
     assert server(fail).returncode == 1
     assert installed(server) == (V1_UNIT, V1_SITE) and (server.app / "server.py").exists()
     assert not server.log.exists()  # neither the service nor nginx was restarted
+
+
+def test_a_seed_with_an_unapproved_business_is_named(server):
+    assert "Not on the approved list (deploy/showcase.txt): P4 Shop 4" in server("stranger").stderr
 
 
 @pytest.mark.parametrize("fail", ["nginx", "sync", "start", "roster"])

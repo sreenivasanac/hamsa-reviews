@@ -2,7 +2,7 @@
 
 Look up a local business and read what its genuine reviews warn about, what rating they support, and what to ask before you commit. It is for anyone choosing a dentist, a car dealer or a hotel from hundreds of near-identical 5-star reviews.
 
-Live site: https://reviews.pragnyalabs.com. It still runs the first version; the one described here replaces it at the next release.
+Live site: https://reviews.pragnyalabs.com.
 
 | The brief | The evidence behind it | On a phone |
 |---|---|---|

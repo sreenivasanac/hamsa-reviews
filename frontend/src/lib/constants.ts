@@ -4,8 +4,8 @@ import type { JudgeChoice, ReviewVerdict, Source, VerdictProvider, VerdictTier }
 export const APP_NAME = "Hamsa Reviews";
 export const SITE_TITLE = `${APP_NAME}: see what real customers ran into`;
 export const SITE_HOST = "reviews.pragnyalabs.com";
-/** The site's id in Umami, filled in when it is registered at the first deploy. Empty means no analytics are loaded at all. */
-const UMAMI_SITE = "";
+/** The site's id in the self-hosted Umami. Empty means no analytics are loaded at all. */
+const UMAMI_SITE = "9643b51d-9ddd-47a9-9fb4-5f7b16fd2b0c";
 /** Only the live site counts its visits; VITE_UMAMI_WEBSITE_ID switches counting on in a test build. */
 export const UMAMI_WEBSITE_ID: string = import.meta.env.VITE_UMAMI_WEBSITE_ID ?? (location.hostname === SITE_HOST ? UMAMI_SITE : "");
 export const RUN_KEPT = "3 hours";

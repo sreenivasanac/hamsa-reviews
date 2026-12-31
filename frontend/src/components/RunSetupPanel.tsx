@@ -47,6 +47,7 @@ export function RunSetupPanel({ job, onStarted }: { job: Job; onStarted: (job: J
   const [fresh, setFresh] = useState(false); // buy a new check although an earlier one is open
   const collects = pangram && !!earlier && !fresh;
   const buysPangram = pangram && !collects;
+  const mayBill = collects && earlier.status === "pending" ? earlier.usd : 0; // Pangram may never have got it, and then bills it now
   const [purpose, setPurpose] = useState("");
   const [keys, setKeys] = useState<Keys>({}); // for this run only: here, in the one POST that starts it, and nowhere else
   const [balanceFor, setBalanceFor] = useState("");
@@ -207,11 +208,12 @@ export function RunSetupPanel({ job, onStarted }: { job: Job; onStarted: (job: J
                   {bill.providers.map((p) => (
                     <div key={p.for}><span>{PROVIDERS[p.provider]}, {p.for.startsWith("judging") ? `judging ${count(bill.reviews, "review")}` : p.for.startsWith("writing") ? "writing" : count(p.reviews ?? 0, "long review")}</span><b>{usd(p.usd)}</b></div>
                   ))}
-                  <PriceTotal price={bill} />
+                  {mayBill > 0 && <div><span>Pangram, earlier check, only if it never arrived</span><b>{money(mayBill)}</b></div>}
+                  <PriceTotal price={{ ...bill, max_total_usd: bill.max_total_usd + mayBill }} />
                 </div>
                 <PriceNote price={bill} writer={writer} />
                 {collects && <p className="sm mt-2">{earlier.status === "pending"
-                  ? `Pangram never confirmed your earlier check, so this run sends that same one again, worth ${money(earlier.usd)}. With the same key it is billed once, even if the first request arrived. Another account would be billed for it as well.`
+                  ? `Pangram never confirmed your earlier check, so this run sends that same one again. The maximum includes it. With the same key it is billed once, even if the first request arrived. Another account would be billed for it as well.`
                   : "This run collects the Pangram check you already paid for. Use the key that started it; it is not billed again."}</p>}
               </div>
             )}

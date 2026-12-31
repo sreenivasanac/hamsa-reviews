@@ -6,7 +6,7 @@ import pytest
 from pangram import Pangram
 
 from hamsa_backend.errors import ProviderError, UserError
-from hamsa_backend.pangram_client import PangramCheck, content_hash, described, open_check, resume_token
+from hamsa_backend.pangram_client import PangramCheck, content_hash, described, open_check
 from hamsa_backend.verdict import synthesize
 
 from .fakes import HOTEL, FakePangram, bulk_error
@@ -20,9 +20,9 @@ def quiet(done, total):
 
 
 async def check(store, pangram, key="ann", token=None, reviews=LONG, budget=10.0, **options):
-    token = resume_token(store, token)
-    found, warnings = await PangramCheck(store, pangram.client(key), token, 0, **options).run(reviews, budget, "job", "P", quiet)
-    return token, found, warnings
+    run = PangramCheck(store, pangram.client(key), token, 0, **options)
+    found, warnings = await run.run(reviews, budget, "job", "P", quiet)
+    return run.token, found, warnings
 
 
 async def test_the_receipt_is_on_disk_before_the_first_poll(store, pangram):
@@ -70,6 +70,8 @@ async def test_a_failed_job_can_be_tried_again(store, pangram):
     assert found == {} and "written without it" in warnings[0]
     pangram.outcome = "succeeded"
     again, found, _ = await check(store, pangram, token=token)
+    assert again == token and found == {} and len(pangram.submitted) == 1  # a run that came to collect was not priced for another
+    again, found, _ = await check(store, pangram)
     assert again != token and len(found) == 3 and len(pangram.submitted) == 2
 
 
@@ -153,13 +155,12 @@ async def test_a_receipt_this_account_cannot_open_is_kept(store, pangram, monkey
     token, _, _ = await check(store, pangram, timeout=0)
     asked = connect(monkeypatch, get=lambda url: Answer(404, "not found"))
     for looks in (1, 2):  # however often it is tried: nothing is bought by a run that came to collect
-        found, warnings = await sdk_check(store, resume_token(store, token))
+        found, warnings = await sdk_check(store, token)
         assert found == {} and len(asked) == looks and [a[0] for a in asked] == ["get"] * looks
         assert warnings == ["The Pangram check could not be opened, so this brief was written without it."]
         assert open_check(store, token) == {"status": "unavailable", "usd": 0.12}
 
     # back with the key that paid: the same job is still there
-    assert resume_token(store, token) == token
     pangram.outcome = "succeeded"
     _, found, warnings = await check(store, pangram, token=token)
     assert len(found) == 3 and warnings == [] and len(pangram.submitted) == 1
@@ -169,7 +170,7 @@ async def test_a_receipt_this_account_cannot_open_is_kept(store, pangram, monkey
 async def test_a_refused_submission_says_why(store, monkeypatch, status, said):
     connect(monkeypatch, get=lambda url: Answer(200, CREDIT), post=lambda url: Answer(status, "SECRET"))
     with pytest.raises(ProviderError) as e:
-        await sdk_check(store, resume_token(store, None))
+        await sdk_check(store, None)
     assert said in str(e.value) and "SECRET" not in str(e.value)
 
 
@@ -225,9 +226,10 @@ async def test_a_lost_submission_is_collected_even_when_it_used_up_the_credit(st
         raise ConnectionError("reply lost")
 
     pangram.on_submit = lose
-    token = resume_token(store, None)
+    first = PangramCheck(store, pangram.client("ann"), None, 0)
     with pytest.raises(ProviderError):
-        await check(store, pangram, token=token)
+        await first.run(LONG, 10.0, "job", "P", quiet)
+    token = first.token
     pangram.on_submit = None
     with monkeypatch.context() as m:  # a refused repeat says nothing about the first submission
         m.setattr(FakePangram, "submit_bulk", lambda *a, **kw: (_ for _ in ()).throw(bulk_error(429, "slow down")))
@@ -243,10 +245,24 @@ async def test_a_refused_submission_checks_the_credit_again(store, pangram):
 
     pangram.on_submit = refuse
     with pytest.raises(ProviderError):
-        await check(store, pangram, token="t" * 40)
+        await check(store, pangram)
     pangram.credit = "0.00"
     with pytest.raises(UserError, match="API credit is"):
-        await check(store, pangram, token="t" * 40)
+        await check(store, pangram)
+
+
+async def test_a_run_with_a_token_never_buys_even_when_its_check_is_closed_or_unknown(api, world, pangram):
+    short = world.body
+    world.body = lambda i, stars: short(i, stars) + " word" * 60
+    options = {"sources": [{"source": "google", "id": HOTEL}], "use_pangram": True}
+    first = await api.run(await api.ready(pick={"id": HOTEL}), per_site=100, **options)
+    assert first["pangram_check"] is None and len(pangram.submitted) == 1  # paid and collected
+    for token in (first["pangram_resume_token"], "never-seen" * 4):
+        again = await api.run(await api.ready(pick={"id": HOTEL}), per_site=500, pangram_resume_token=token, **options)
+        assert again["stage"] == "done" and again["pangram_check"] is None and len(pangram.submitted) == 1
+        assert any("were not part of the Pangram check" in w for w in again["warnings"])
+        rows = (await api.get(f"/api/result/{HOTEL}/reviews")).json()["results"]
+        assert any(r["pangram"] for r in rows)  # the scores already paid for are still used
 
 
 async def test_two_runs_cannot_use_one_token_at_once(api, world, pangram):

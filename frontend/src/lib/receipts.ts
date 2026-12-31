@@ -4,7 +4,7 @@ import type { Job, PangramCheck } from "./api";
 export interface EarlierCheck extends PangramCheck { token: string }
 export const openChecks = new Map<string, EarlierCheck>();
 
-/** Called when a run ends, because the next run of the same business is another job that knows nothing of this one. */
+/** Called when a run ends, and when a brief opened by its link is run again, because the next run of the same business is another job that knows nothing of this one. */
 export function rememberCheck({ place_key, pangram_resume_token: token, pangram_check }: Job): void {
   if (token && pangram_check) openChecks.set(place_key, { ...pangram_check, token });
   else if (token && openChecks.get(place_key)?.token === token) openChecks.delete(place_key);

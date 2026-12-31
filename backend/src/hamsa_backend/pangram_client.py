@@ -2,9 +2,9 @@
 
 A bulk job is paid when it is submitted. Its receipt is therefore stored before it is sent ("pending") and again with the job's
 id before the first poll, under the hash of a resume token only that visitor holds, so an interrupted run picks the same job up
-instead of paying twice. A run that brings an open receipt only ever collects that check: a new one is bought only by a run without
-one, priced and checked against the credit. Finished scores are
-cached per review text and shared: they reveal nothing about whose key paid.
+instead of paying twice. A run that brings a receipt only ever collects, even when that check is finished, failed or unknown here: a
+new one is bought only by a run without a receipt, priced and checked against the credit. Finished scores are cached per review text
+and shared: they reveal nothing about whose key paid.
 """
 from __future__ import annotations
 
@@ -95,15 +95,6 @@ def _receipt_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def resume_token(store: Store, supplied: str | None) -> str:
-    """The visitor's token while its job is still open or was never submitted, otherwise a new one."""
-    if supplied and len(supplied) >= 32:
-        receipt = store.pangram_receipt(_receipt_hash(supplied))
-        if receipt is None or receipt["status"] in (*OPEN, PENDING):
-            return supplied
-    return secrets.token_urlsafe(32)
-
-
 def open_check(store: Store, token: str | None) -> dict[str, Any] | None:
     """The token's check while a run can still collect it: its status and its whole price. A "pending" one is billed once: when it
     was first sent, or on collection if Pangram never got it."""
@@ -114,27 +105,29 @@ def open_check(store: Store, token: str | None) -> dict[str, Any] | None:
 
 
 class PangramCheck:
-    def __init__(self, store: Store, client: Any, token: str, poll_seconds: float, timeout: float = c.PANGRAM_TIMEOUT_SECONDS) -> None:
+    """One run's check. With the visitor's token it only collects, because that run was priced without a check; without one it may buy."""
+
+    def __init__(self, store: Store, client: Any, supplied: str | None, poll_seconds: float, timeout: float = c.PANGRAM_TIMEOUT_SECONDS) -> None:
         self.store, self.client, self.poll_seconds, self.timeout = store, client, poll_seconds, timeout
-        self.token_hash = _receipt_hash(token)
+        self.token, self.collects = supplied or secrets.token_urlsafe(32), bool(supplied)
+        self.token_hash = _receipt_hash(self.token)
 
     async def run(self, reviews: list[dict[str, Any]], budget_usd: float, job_id: str, place_key: str,
                   progress: Callable[[int, int], None]) -> tuple[dict[str, dict[str, Any]], list[str]]:
         """({review id: detector result}, warnings) for reviews of 50 words or more."""
         warnings: list[str] = []
         hashes = {r["id"]: content_hash(r["text"]) for r in reviews if words(r) >= c.PANGRAM_MIN_WORDS}
-        receipt = self.store.pangram_receipt(self.token_hash)
-        resumed = bool(receipt and receipt["status"] in (*OPEN, PENDING))
-        if resumed and receipt["status"] == PENDING:  # the very same texts again, whatever this run reads: Pangram then returns the first job
+        receipt = self.store.pangram_receipt(self.token_hash) or {"status": None}
+        if receipt["status"] == PENDING:  # the very same texts again, whatever this run reads: Pangram then returns the first job
             row = {k: receipt[k] for k in RECEIPT_FIELDS}
             warnings += await self._send(json.loads(receipt["results_json"]), row, progress, replay=True)
-        elif resumed:
+        elif receipt["status"] in OPEN:
             try:
                 warnings += await self._finish(receipt["bulk_id"], progress)
             except ReceiptUnavailable:
                 self.store.finish_pangram(self.token_hash, "unavailable")
                 warnings.append(UNAVAILABLE)
-        else:
+        elif not self.collects:
             known = self.store.pangram_cached(list(hashes.values()), c.PANGRAM_MODEL)
             items, units, skipped = self._affordable(reviews, hashes, known, budget_usd)
             if skipped:
@@ -142,7 +135,7 @@ class PangramCheck:
             if items:
                 warnings += await self._buy(items, units, job_id, place_key, progress)
         found = self.store.pangram_cached(list(hashes.values()), c.PANGRAM_MODEL)
-        if resumed and (missing := len(set(hashes.values()) - found.keys())) and not warnings:
+        if self.collects and (missing := len(set(hashes.values()) - found.keys())) and not warnings:
             warnings.append(f"{missing} long reviews were not part of the Pangram check.")
         counts = {r["id"]: words(r) for r in reviews}
         return {rid: described(found[h], counts[rid]) for rid, h in hashes.items() if h in found}, warnings

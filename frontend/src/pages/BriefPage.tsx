@@ -13,7 +13,7 @@ import { quotedIds } from "@/lib/brief";
 import { APP_NAME, REVIEW_PAGE, RUN_KEPT, SOURCE_SHORT, TIERS } from "@/lib/constants";
 import { copyText } from "@/lib/copy";
 import { day, number } from "@/lib/format";
-import { earlierCheck, openChecks } from "@/lib/receipts";
+import { earlierCheck, openChecks, rememberCheck } from "@/lib/receipts";
 import { placeRequestFor } from "@/lib/urlState";
 import { useQuery } from "@/lib/useQuery";
 import { useStartRun } from "@/lib/useStartRun";
@@ -142,7 +142,7 @@ function Report({ placeKey, job }: { placeKey: string; job: string | null }) {
             </div>
           </div>
         )}
-        <div className="under">{!evidence && <Acts placeKey={placeKey} isPrivate={isPrivate} hasPublic={!!result} name={name ?? "This business"} />}{tabs}</div>
+        <div className="under">{!evidence && <Acts placeKey={placeKey} isPrivate={isPrivate} hasPublic={!!result} name={name ?? "This business"} onAgain={() => { if (live) rememberCheck(live); }} />}{tabs}</div>
       </div>
     }>
       {evidence ? (
@@ -166,7 +166,8 @@ function Report({ placeKey, job }: { placeKey: string; job: string | null }) {
   );
 }
 
-function Acts({ placeKey, isPrivate, hasPublic, name }: { placeKey: string; isPrivate: boolean; hasPublic: boolean; name: string }) {
+/** `onAgain` is called before another run is started: that one is a new job, and knows only what this tab remembers. */
+function Acts({ placeKey, isPrivate, hasPublic, name, onAgain }: { placeKey: string; isPrivate: boolean; hasPublic: boolean; name: string; onAgain: () => void }) {
   const { start, busy, error } = useStartRun();
   const [byHand, setByHand] = useState<string | null>(null); // the address to copy when the browser will not do it
   const again = placeRequestFor(placeKey);
@@ -182,7 +183,7 @@ function Acts({ placeKey, isPrivate, hasPublic, name }: { placeKey: string; isPr
     <div className="acts">
       {(!isPrivate || hasPublic) && <Button onClick={share}><Share2 size={18} aria-hidden />{isPrivate ? "Share public brief" : "Share"}</Button>}
       {byHand && <label className="byhand">Copy this link<input className="in" readOnly autoFocus value={byHand} onFocus={(e) => e.target.select()} /></label>}
-      {again ? <Button disabled={busy} onClick={() => start(again)}><RefreshCw size={18} className={busy ? "spin" : undefined} aria-hidden />Run again</Button> : <Link className="btn" to="/"><RefreshCw size={18} aria-hidden />Run again</Link>}
+      {again ? <Button disabled={busy} onClick={() => { onAgain(); void start(again); }}><RefreshCw size={18} className={busy ? "spin" : undefined} aria-hidden />Run again</Button> : <Link className="btn" to="/" onClick={onAgain}><RefreshCw size={18} aria-hidden />Run again</Link>}
       {error && <FieldError>{error.message}</FieldError>}
     </div>
   );

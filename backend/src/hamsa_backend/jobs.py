@@ -19,7 +19,7 @@ from .estimator import estimate, estimate_refocus, sample_of, site_cap, verdict_
 from .forensics import analyse, build_evidence, is_genuine
 from .inputs import DATA_ID, PLACE_ID, Finder, follow_google_link, parse_pasted, place_key, with_google
 from .net import HttpFailure, request_json
-from .pangram_client import PangramCheck, balance, open_check, resume_token
+from .pangram_client import PangramCheck, balance, open_check
 from .photos import PhotoCache
 from .schemas import AnalyzeRequest, EstimateRequest, Keys, PlaceRequest, RefocusRequest, RunOptions
 from .sources import Reader, Upstream
@@ -265,6 +265,7 @@ class JobManager:
         prices = self.estimate(request, live, request.sources, None)
         judge_key, verdict_key = need_key(request.keys, request.system1_provider), need_key(request.keys, request.verdict_provider)
         pangram = self.pangram_factory(need_key(request.keys, "pangram")) if request.use_pangram else None
+        check = PangramCheck(self.store, pangram, request.pangram_resume_token, self.settings.pangram_poll_seconds) if pangram else None
         base = self.settings.retry_base_seconds
         checks = {request.system1_provider: judge_key, request.verdict_provider: verdict_key}
         await asyncio.gather(*(check_key(self.client, p, k, base) for p, k in checks.items()), *([balance(pangram)] if pangram else []))
@@ -277,19 +278,19 @@ class JobManager:
         google = next((e for e in entries if e["source"] == "google"), None)
         ident = live.row["ident"]
         live.focused_brief = live.focused_report = None
-        live.pangram_resume_token = resume_token(self.store, request.pangram_resume_token) if pangram else None
+        live.pangram_resume_token = check.token if check else None
         judge = System1(self.client, request.system1_provider, judge_key, tier=request.gemini_tier, with_photos=request.photo_pixel_check, retry_base=base)
         self._update(
             live, "progress", stage="working", label="Reading reviews", done=0, total=0, error=None, warnings=[],
             place_key=place_key("google", google["id"]) if google else place_key(ident["source"], ident["id"]),
             place=live.row["place"] if ident["source"] == "google" else with_google(ident["place"], google))
         budget = next((p["max_usd"] for p in prices["providers"] if p["provider"] == "pangram"), 0.0)
-        self._spawn(live, self._run(live, entries, request, judge, (request.verdict_provider, model, verdict_key), pangram, budget))
+        self._spawn(live, self._run(live, entries, request, judge, (request.verdict_provider, model, verdict_key), check, budget))
         return live
 
     # --- the run ----------------------------------------------------------------
     async def _run(self, live: Live, entries: list[Json], options: AnalyzeRequest, judge: System1, writer: tuple[str, str, str],
-                   pangram: Any, pangram_budget: float) -> None:
+                   check: PangramCheck | None, pangram_budget: float) -> None:
         row, place, key = live.row, live.row["place"], live.row["place_key"]
         reads = await self._read_all(live, entries, site_cap(options.per_site, len(entries)))
         reviews = [r for got in reads.values() for r in got["reviews"]]
@@ -307,9 +308,8 @@ class JobManager:
         facts, summary = analyse(place, reviews, histories, listings)
 
         found: Json = {}
-        if pangram:
+        if check:
             self._step(live, "Checking long reviews with Pangram")
-            check = PangramCheck(self.store, pangram, live.pangram_resume_token, self.settings.pangram_poll_seconds)
             found, notes = await check.run(reviews, pangram_budget, row["job_id"], key, live.progress)
             for note in notes:
                 live.warn(note)

@@ -198,6 +198,7 @@ it("carries an open Pangram check into the next run, in memory only", async () =
   open("/run/run1");
   await userEvent.click(await screen.findByRole("button", { name: "Run again" }));
   expect(await screen.findByLabelText(/Check long reviews/)).toHaveProperty("checked", true);
+  expect(await screen.findByText("Estimated maximum $0.49")).toBeTruthy();
   await fillKeys("Jev", "Grok", "Pangram");
   await waitFor(async () => expect(await runButton()).toHaveProperty("disabled", false)); // paid already, so the empty account does not matter
   await userEvent.click(await runButton());
@@ -206,6 +207,21 @@ it("carries an open Pangram check into the next run, in memory only", async () =
   expect(calls.filter((c) => (c.path + c.query + c.body).includes("RECEIPT")).map((c) => c.path)).toEqual(["/api/analyze"]);
   expect(stored).not.toHaveBeenCalled();
   expect(address() + document.body.innerHTML).not.toContain("RECEIPT");
+});
+
+it("carries an open Pangram check from a private brief opened by its link", async () => {
+  openChecks.clear(); // a new tab
+  const done = job({ stage: "done", focused_report: result(), focused_brief: brief({ is_public_brief: false, visit_purpose: "A birthday" }), pangram_resume_token: "RECEIPT", pangram_check: { status: "submitted", usd: 0.4 } });
+  const calls = setup({ "/api/job/run1": done, "/api/result/ChIJcafe": result(), "/api/result/ChIJcafe/reviews": page(), "/api/place": job({ job_id: "run2" }), "/api/job/run2": job({ job_id: "run2" }) });
+  open("/brief/ChIJcafe?job=run1");
+  await screen.findByText("Your Pangram check is still open.");
+  await userEvent.click(screen.getByRole("button", { name: "Run again" }));
+  expect(await screen.findByLabelText(/Check long reviews/)).toHaveProperty("checked", true);
+  await fillKeys("Jev", "Grok", "Pangram");
+  await waitFor(async () => expect(await runButton()).toHaveProperty("disabled", false));
+  await userEvent.click(await runButton());
+  await waitFor(() => expect(calls.some((c) => c.path === "/api/analyze")).toBe(true));
+  expect(JSON.parse(calls.find((c) => c.path === "/api/analyze")!.body)).toMatchObject({ use_pangram: true, pangram_resume_token: "RECEIPT" });
 });
 
 it("asks for the credit again when the Pangram check is switched off and on", async () => {
@@ -231,7 +247,9 @@ it("collects an unanswered Pangram check by default, and buys a new one only whe
   open("/run/run1");
   await userEvent.click(await screen.findByRole("button", { name: "Try again" }));
   await fillKeys("Jev", "Grok", "Pangram");
-  expect(await screen.findByText(/sends that same one again, worth \$1\.20/)).toBeTruthy();
+  expect(await screen.findByText(/sends that same one again/)).toBeTruthy();
+  expect(screen.getByText("Pangram, earlier check, only if it never arrived").parentElement!.textContent).toContain("$1.20");
+  expect(screen.getByText("Estimated maximum $1.69")).toBeTruthy(); // 0.49 and the check that may still be billed
   await waitFor(async () => expect(await runButton()).toHaveProperty("disabled", false));
   expect(calls.filter((c) => c.path === "/api/estimate").some((c) => JSON.parse(c.body).verdict_provider === "grok" && JSON.parse(c.body).use_pangram)).toBe(false);
   await userEvent.click(screen.getByLabelText(/Buy a new check/));
